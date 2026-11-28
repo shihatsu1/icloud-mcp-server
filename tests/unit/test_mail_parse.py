@@ -332,7 +332,7 @@ def test_unreadable_inline_preserves_text_and_checks_readable_declarations(style
 
 
 def test_unreadable_stylesheet_block_does_not_hide_document_or_other_rules():
-    result = html_to_text(r"""<style>.bad {content:"\201C";display:none}
+    result = html_to_text(r"""<style>.bad {displa\79 :none}
         .hide {display:/**/none}</style><p class="bad">message</p>
         <p class="hide">secret</p>""")
     assert result.text == "message"
@@ -381,7 +381,7 @@ def test_hidden_check_incomplete_survives_mime_parsing(incomplete):
 
 
 @pytest.mark.parametrize(
-    "sheet", [r'.x {content:"\201C"}', r".x {display:n\6f ne}", ".x {display:none}" + " " * 33000]
+    "sheet", [r".x {content:a\201C}", r".x {display:n\6f ne}", ".x {display:none}" + " " * 33000]
 )
 def test_unreadable_sheet_keeps_body_without_claiming_removed_text(sheet):
     result = html_to_text(f'<style>{sheet}</style><p class="x">message</p>')
@@ -656,7 +656,6 @@ def test_unapplied_rule_that_matches_text_to_background_is_reported(style, flagg
         "mask-image:url(mask)",
         "max-width:0",
         "zoom:0",
-        "color-adjust:exact",
         "color:rgb(255 255 255)",
         "color:mystery",
         "color:mystery;background:mystery",
@@ -777,3 +776,63 @@ def test_unrelated_unsupported_rules_do_not_make_display_none_uncertain(ordinary
     result = html_to_text(f'<style>p{{{ordinary}}}</style><p style="display:none">SECRET</p>')
     assert result.text == "" and result.hidden_content_removed
     assert not result.hidden_check_incomplete
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<p style="color:inherit">message</p>',
+        '<p style="color:windowtext">message</p>',
+        '<p style="color:currentColor">message</p>',
+        '<div style="max-width:600px">message</div>',
+        '<div style="transform:translateZ(0)">message</div>',
+        '<style>p::-webkit-scrollbar{display:none}</style><p>message</p>',
+        r'<style>.q:before{content:"\201C"}</style><p>message</p>',
+        '<style>a{color:inherit}</style><p>message</p>',
+        '<style>.x td{background:url(a.png)}</style><p>message</p>',
+    ],
+)
+def test_everyday_mail_styles_do_not_warn(markup):
+    result = html_to_text(markup)
+    assert result.text == "message"
+    assert not result.hidden_check_incomplete, result.incomplete_reasons
+    assert not result.hidden_content_removed
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<div style="max-width:0;overflow:hidden">SECRET</div>',
+        '<div style="transform:scale(0)">SECRET</div>',
+        '<div style="clip-path:inset(100%)">SECRET</div>',
+        '<style>div p{display:none}</style><p>SECRET</p>',
+        r'<style>p{displa\79 :none}</style><p>SECRET</p>',
+        '<p style="color:white"><span style="color:inherit">SECRET</span></p>',
+    ],
+)
+def test_hiding_styles_are_still_removed_or_reported(markup):
+    result = html_to_text(markup)
+    assert result.hidden_content_removed or result.hidden_check_incomplete
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        "<style>p::first-line{color:transparent}</style><p>SECRET</p>",
+        "<style>p::first-letter{font-size:0}</style><p>SECRET</p>",
+        '<div style="width:0;overflow-x:hidden;white-space:nowrap">SECRET</div>',
+        '<div style="color:white;background:black"><span style="color:revert">SECRET</span></div>',
+        '<div style="zoom:0.000001">SECRET</div>',
+        '<div style="zoom:1%">SECRET</div>',
+    ],
+)
+def test_review_gaps_are_removed_or_reported(markup):
+    result = html_to_text(markup)
+    assert result.hidden_content_removed or result.hidden_check_incomplete
+
+
+def test_revert_keeps_visible_text_and_normal_zoom_is_quiet():
+    visible = html_to_text('<div style="color:white"><span style="color:revert">VISIBLE</span></div>')
+    assert visible.text == "VISIBLE" and visible.hidden_check_incomplete
+    zoomed = html_to_text('<div style="zoom:1.2">message</div>')
+    assert zoomed.text == "message" and not zoomed.hidden_check_incomplete

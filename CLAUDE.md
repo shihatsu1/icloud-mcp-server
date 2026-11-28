@@ -53,7 +53,11 @@ github.com/shihatsu1/icloud-mcp-server. Design: `docs/DESIGN.md`; tool spec: `do
 - Mail HTML: when a style cannot be evaluated, keep the text and set `hidden_check_incomplete`; never drop it (that once emptied real bodies).
 - iCloud SMTP accepts a message and may bounce it seconds later (`550 5.7.1 [CS101]`), so "applied" is not delivery. Bounced twice with a bare From, long `make_msgid` Message-ID and utf-8 ASCII text; delivered (2026-11-28) with a display name (`MAIL_FROM_NAME`), UUID Message-ID and `us-ascii`. Which of the three mattered is UNVERIFIED: keep all three and set `MAIL_FROM_NAME` wherever sending is enabled.
 - iCloud appends one CRLF to every APPENDed message: compare with `stored_as_sent` (`backends/mail_mutations.py`), never `==`. Applies to the send path too.
-- Known slow: `get_thread` took 11-44 s on a ~2700-message Inbox.
+- `get_thread` uses one subject search per folder (11-44 s before, 3-10 s now); replies with a changed subject may be missed. Still slow: organising and draft updates, about 10-25 s per action.
+- Owner-run checks that change the account: `smoke_drafts.py` and `smoke_organize.py` (`ICLOUD_TEST_WRITES=yes`), `smoke_send.py` (`ICLOUD_TEST_SEND=yes`, sends one real email; set `MAIL_FROM_NAME`). Results and what is unverified: `docs/TESTING.md`.
+- A sent copy appears in Sent by itself: keep `MAIL_SENT_COPY=none`.
+- `gitleaks --no-git` flags the ignored `tests/integration/.send_ledger.json` (hashes only). Keep the file: deleting it removes duplicate-send protection.
+- Git: mail work is on `mail-step1` (not pushed). Calendar behaviour must not change with it.
 
 ## Write-path rules (do not regress; tests exist for each)
 - python-caldav deletes unconditionally and sends `If-Match` only with a STRONG ETag: the backend requires a strong ETag equal to the previewed version (`VERSION_UNAVAILABLE` otherwise) and uses `save(precondition="etag")` / `delete(if_match=tag, precondition="etag")`.

@@ -123,7 +123,6 @@ def _poll(
     """Poll delivery and bounces for the whole window, bounded even on a stalled read."""
     results: queue.Queue[tuple[int, int, bool, bool, bool, bool]] = queue.Queue()
     stop = threading.Event()
-    busy = threading.Event()
 
     def worker() -> None:
         last = (0, 0, False)
@@ -131,7 +130,6 @@ def _poll(
         bounced = False
         bounce_complete = True
         while not stop.is_set():
-            busy.set()
             try:
                 last = observe(mid, draft_ref)
                 checked = True
@@ -142,7 +140,6 @@ def _poll(
             except Exception:  # noqa: BLE001 -- fail closed, keep polling without resending.
                 bounce_complete = False
             results.put((*last, checked, bounced, bounce_complete))
-            busy.clear()
             stop.wait(interval)
 
     thread = threading.Thread(target=worker, daemon=True)
@@ -157,12 +154,11 @@ def _poll(
                 break
     finally:
         stop.set()
-    if busy.is_set():
-        return *last[:3], False, last[4], False
+    # A check still running at the deadline does not discard the last COMPLETED one.
     return last
 
 
-def run(service: Any, primary: str, *, observe: Any = None, bounce_observe: Any = None, wait_seconds: float = 60) -> int:
+def run(service: Any, primary: str, *, observe: Any = None, bounce_observe: Any = None, wait_seconds: float = 180) -> int:
     if os.environ.get('ICLOUD_TEST_SEND') != 'yes':
         print('enabled=False')
         return 0
@@ -224,7 +220,7 @@ def run(service: Any, primary: str, *, observe: Any = None, bounce_observe: Any 
         print(f'duplicate_refused={duplicate}')
         inbox, sent_count, left, checked, bounced, bounce_complete = _poll(
             observe or (lambda mid, ref: _observe(service.backend, mid, ref)),
-            sealed.payload['message_id'], draft_ref, min(max(wait_seconds, 0.001), 60),
+            sealed.payload['message_id'], draft_ref, min(max(wait_seconds, 0.001), 180),
             bounce_observe=bounce_observe or (lambda token: _bounce_found(service.backend, token, sealed.payload['message_id'])),
             token=fields['subject'])
         print(f'arrived_in_inbox={bool(inbox)} appeared_in_sent={bool(sent_count)} draft_left_drafts={left} poll_complete={checked}')

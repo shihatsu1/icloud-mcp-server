@@ -57,6 +57,7 @@ STYLE_PROPERTIES = {
     "font-size",
     "overflow",
     "overflow-y",
+    "overflow-x",
     "width",
     "height",
     "max-height",
@@ -84,30 +85,38 @@ _UNEVALUATED_PROPERTIES = {
     "backdrop-filter",
     "max-width",
     "zoom",
-    "color-adjust",
-    "print-color-adjust",
-    "forced-color-adjust",
     "content-visibility",
-    "overflow-x",
-    "text-overflow",
     "mix-blend-mode",
     "background-blend-mode",
-    "perspective",
 }
 
 
 def _unevaluated_property(key: str, value: str) -> bool:
+    """True only when this value could plausibly make text invisible."""
     key = key.removeprefix("-webkit-").removeprefix("-moz-")
     if key not in _UNEVALUATED_PROPERTIES and not key.startswith("mask"):
         return False
-    neutral = {"", "none", "normal", "initial", "unset"}
-    if key in {"clip", "zoom", "color-adjust", "print-color-adjust", "forced-color-adjust"}:
-        neutral.add("auto")
+    if value in {"", "none", "normal", "initial", "unset", "inherit", "revert"}:
+        return False
+    if key == "max-width":  # only a zero or computed maximum can squeeze text away
+        return _zero(value) or "(" in value
+    if key == "content-visibility":
+        return value != "visible" and value != "auto"
     if key == "zoom":
-        neutral.update({"1", "100%"})
-    if key in {"overflow-x", "content-visibility"}:
-        neutral.add("visible")
-    return value not in neutral
+        try:
+            factor = float(value[:-1]) / 100 if value.endswith("%") else float(value)
+        except ValueError:
+            return True
+        return not factor >= 0.5
+    if key == "clip":
+        return value != "auto"
+    if key == "transform":
+        return value not in {"translatez(0)", "translatez(0px)"} and any(
+            part in value for part in ("scale", "translate", "matrix", "rotate", "var(", "skew")
+        )
+    if key == "filter" or key == "backdrop-filter":
+        return any(part in value for part in ("opacity", "brightness", "contrast", "url(", "var("))
+    return True
 
 
 def _comments(value: str) -> str:
@@ -381,8 +390,23 @@ _COLOR_NAMES = {
 }
 
 
+# Keywords that mean "whatever the parent has", and system colours of an ordinary light window.
+# NOT "revert": it rolls back to the default style, so it stays unresolved and is reported.
+_INHERIT_COLORS = {"inherit", "unset", "currentcolor", "auto"}
+_SYSTEM_COLORS = {
+    "initial": "#000000",
+    "windowtext": "#000000",
+    "canvastext": "#000000",
+    "buttontext": "#000000",
+    "fieldtext": "#000000",
+    "window": "#ffffff",
+    "canvas": "#ffffff",
+}
+
+
 def _color(value: str) -> str:
     value = value.strip().lower()
+    value = _SYSTEM_COLORS.get(value, value)
     value = _COLOR_NAMES.get(value, value)
     if (
         len(value) == 4
@@ -451,8 +475,9 @@ def _hidden(style: dict[str, str]) -> bool:
         return True
     if any(_zero(style.get(k, "")) for k in ("opacity", "font-size")):
         return True
-    if (style.get("overflow") == "hidden" or style.get("overflow-y") == "hidden") and any(
-        _zero(style.get(k, "")) for k in ("width", "height", "max-height")
+    clipping = ("overflow", "overflow-x", "overflow-y")
+    if any(style.get(k) in {"hidden", "clip"} for k in clipping) and any(
+        _zero(style.get(k, "")) for k in ("width", "height", "max-width", "max-height")
     ):
         return True
     offsets = (
@@ -502,10 +527,19 @@ def _unresolved_hiding_function(style: dict[str, str]) -> bool:
     return False
 
 
+# These pseudo-elements never style the message's own text. ::first-line and ::first-letter DO.
+_STATIC_IRRELEVANT = re.compile(
+    r"::(?:before|after|selection|placeholder|-webkit-[a-z-]*scrollbar[a-z-]*)$", re.IGNORECASE
+)
+# A quoted CSS string, e.g. content:"\\200C"; escapes inside it cannot change visibility.
+_CSS_STRING = re.compile(r""""(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'""")
+
+
 def _could_hide(declarations: dict[str, _Declaration]) -> bool:
     style = {key: item.value for key, item in declarations.items()}
     # Text colour equal to the background hides it: the rule's own solid background, else white.
-    color = _color(style.get("color", ""))
+    declared = style.get("color", "").strip()
+    color = "" if declared in _INHERIT_COLORS else _color(declared)
     painted = style.get("background-color", style.get("background"))
     background = _background(painted, "#ffffff") if painted is not None else "#ffffff"
     return (
@@ -514,7 +548,12 @@ def _could_hide(declarations: dict[str, _Declaration]) -> bool:
         or _UNEVALUATED in style
         or _transparent(style.get("color", ""))
         or (bool(color) and not _rgb(color))
-        or (painted is not None and background is None)
+        or (
+            painted is not None
+            and background is None
+            and painted.strip() not in _INHERIT_COLORS | {"initial", "none"}
+            and (bool(color) or not ("url(" in painted or "gradient(" in painted))
+        )
         or bool(color and color == background)
         or _unresolved_hiding_function(style)
     )
@@ -544,6 +583,8 @@ def html_to_text(html: str) -> HTMLText:
                 break
             block = sheet[opening + 1 : closing]
             if "\\" in block:
+                block = _CSS_STRING.sub('""', block)
+            if "\\" in block:
                 reasons.add("escaped_css")
                 offset = closing + 1
                 continue
@@ -562,8 +603,11 @@ def html_to_text(html: str) -> HTMLText:
             could_hide = _could_hide(declarations)
             for selector in sheet[offset:opening].split(","):
                 selector = selector.strip()
+                if _STATIC_IRRELEVANT.search(selector):
+                    continue
                 if "\\" in selector:
-                    reasons.add("escaped_css")
+                    if could_hide:
+                        reasons.add("escaped_css")
                 elif (
                     selector[:1] in {".", "#"}
                     and len(selector) > 1
@@ -642,7 +686,8 @@ def html_to_text(html: str) -> HTMLText:
             reasons.add("uncertain_position")
         if _unresolved_hiding_function(style):
             reasons.add("css_function")
-        color = _color(style.get("color", color))
+        if style.get("color", "").strip() not in _INHERIT_COLORS:
+            color = _color(style.get("color", color))
         if node.has_attr("bgcolor"):
             background = _background(str(node["bgcolor"]), background)
         inherited_background = background
