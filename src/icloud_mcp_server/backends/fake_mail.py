@@ -12,7 +12,15 @@ from typing import Any
 
 from ..core.errors import CalendarError
 from ..core.mail_compose import RAW_DRAFT_CAP
-from ..core.mail_models import Mailbox, MailMessage, MailPart, mail_error, message_ref, parse_ref
+from ..core.mail_models import (
+    Mailbox,
+    MailMessage,
+    MailPart,
+    address_key,
+    mail_error,
+    message_ref,
+    parse_ref,
+)
 from ..core.mail_parse import raw_headers, raw_parts, validate_attachment
 from .imap_backend import assign_roles
 from .mail_queries import MailQueries
@@ -216,13 +224,46 @@ class FakeMailBackend(MailQueries):
         if not self.allow_writes:
             raise mail_error("WRITES_DISABLED")
 
-    def read_raw(self, ref: str) -> tuple[bytes, tuple[str, ...]]:
+    def read_raw(self, ref: str, *, cap: int = RAW_DRAFT_CAP) -> tuple[bytes, tuple[str, ...]]:
         box, uid = self._open(ref)
         self._message(box, uid)
         raw = self.mailboxes[box.name][uid - 1]
-        if len(raw) > RAW_DRAFT_CAP:
+        if len(raw) > cap:
             raise mail_error("TOO_LARGE")
         return raw, self.flags.get((box.name, uid), ())
+
+    def get_attachment_bytes(self, message_ref: str, attachment_id: str) -> MailPart:
+        box, uid = self._open(message_ref)
+        raw = self.mailboxes[box.name][uid - 1]
+        if len(raw) > 15 * 1024 * 1024:
+            raise mail_error("TOO_LARGE")
+        for part in raw_parts(raw)[1]:
+            if part.part_id == attachment_id and part.attachment:
+                if part.size > 14 * 1024 * 1024:
+                    raise mail_error("TOO_LARGE")
+                return part
+        raise mail_error("NOT_FOUND")
+
+    def append_sent(self, raw: bytes, mailbox_id: str) -> bool:
+        from .imap_backend import resolve
+
+        self._write_guard()
+        box = resolve(self.list_mailboxes(), "sent")
+        if box.mailbox_id != mailbox_id:
+            raise mail_error("MAILBOX_NOT_FOUND")
+        self.mailboxes[box.name].append(raw)
+        self.flags[(box.name, len(self.mailboxes[box.name]))] = ("\\Seen",)
+        return True
+
+    def find_original(self, mid: str) -> MailMessage | None:
+        found = []
+        for box in self.list_mailboxes():
+            if box.role not in {"inbox", "sent", "archive"}:
+                continue
+            for uid, raw in enumerate(self.mailboxes[box.name], 1):
+                if raw and str(BytesParser().parsebytes(raw).get("Message-ID", "")) == mid:
+                    found.append(self._message(box, uid, body=True))
+        return found[0] if len(found) == 1 else None
 
     def sent_before(self, address: str) -> tuple[bool, bool]:
         from .imap_backend import resolve
@@ -235,7 +276,7 @@ class FakeMailBackend(MailQueries):
             if address.casefold() in raw.decode("utf-8", errors="replace").casefold():
                 candidates.append(raw)
         found = any(
-            address.casefold() == addr.casefold()
+            address_key(address) == address_key(addr)
             for raw in candidates[:50]
             for _, addr in getaddresses(
                 [
@@ -298,7 +339,7 @@ class FakeMailBackend(MailQueries):
             raise mail_error("INVALID_INPUT")
         if not self.moves_supported:
             raise mail_error("MOVE_UNSUPPORTED")
-        raw, flags = self.read_raw(ref)
+        raw, flags = self.read_raw(ref, cap=15 * 1024 * 1024)
         if (expected_hash and hashlib.sha256(raw).hexdigest() != expected_hash) or (
             expected_flags is not None and sorted(flags) != expected_flags
         ):

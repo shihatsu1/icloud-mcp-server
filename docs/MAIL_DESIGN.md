@@ -1,6 +1,6 @@
 # iCloud Mail module: design (Phase 1)
 
-Status: approved 2026-11-28. Phase 3 step 1 (read-only) is built on branch `mail-step1`, not deployed. Written 2026-11-28. Supersedes [MAIL.md](MAIL.md)
+Status: approved 2026-11-28. Phase 3 steps 1 to 4 (read, search, drafts, sending) are built on branch `mail-step1`, not deployed. Real SMTP sending is not yet verified. Written 2026-11-28. Supersedes [MAIL.md](MAIL.md)
 (read and drafts only, 2026-10-21) once approved.
 
 Convention: **UNVERIFIED** = not confirmed against Apple's current documentation or by a test against the
@@ -365,3 +365,8 @@ Unsupported drafts include multipart/HTML/attachments, Reply-To, Sender and Rese
 The thread subject pass has one conditional ID fallback when only the target was found and it carries reply headers or Answered: one flat HEADER search per eligible folder over at most three target IDs, across Message-ID/References/In-Reply-To, with existing candidate and exact-link caps. Worst-case bound is 38 commands per attempt (76 with a read retry).
 
 Real-iCloud APPENDUID/COPYUID, draft rendering and safe cleanup remain UNVERIFIED. The owner-run `scripts/smoke_drafts.py` requires ICLOUD_TEST_WRITES=yes, journals each Message-ID before APPEND and only moves this run's versions to Trash. It times an independent Sent check per recipient. No real write test has been run by the coding agent.
+
+## Phase 3 step 4 implementation differences (2026-11-28)
+Sending, reply, reply-all and forward are implemented and offline verified, not deployed. Send state is the deliberate durable exception to memory-only confirmation state: MAIL_SEND_STORE=firestore uses one transactional document and the same project/database settings as OAuth; file:<absolute path> uses locks, atomic replace and fsync for local persistent disks. Memory cannot be selected by environment. Send ledger contents are hashes, times and outcomes only; retained 30 days after acceptance or 24 hours for unknown/crashed claims.
+
+MAIL_SENT_COPY=none is the default until the owner-run send test establishes iCloud's automatic Sent behavior. append performs one Seen APPEND after acceptance. The preview states this server's exact configured actions; copy/cleanup failure never resends. Forward drafts carry original In-Reply-To and References for later origin recomputation. Send origin lookup is bounded to newest50 exact-ID candidates per Inbox/Sent/Archive and warns when missing/ambiguous. Extra warning codes and memory/raw caps are listed in MAIL_TOOLS's step4 notes. The owner-only smoke script checks the durable duplicate record when the draft has already moved. Real SMTP, automatic Sent copies, aliases and production Firestore remain UNVERIFIED; this build ran entirely offline.

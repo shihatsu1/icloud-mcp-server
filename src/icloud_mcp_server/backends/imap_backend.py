@@ -412,3 +412,24 @@ class ImapBackend(ImapDrafts, MailQueries):
             raise mail_error("NOT_FOUND")
 
         return self._read(operation)
+
+    def get_attachment_bytes(self, message_ref: str, attachment_id: str) -> MailPart:
+        def operation(client: Any) -> MailPart:
+            box, validity, uid = self._open(client, message_ref)
+            messages = self._metadata(client, box, validity, [uid])
+            if not messages:
+                raise mail_error("NOT_FOUND")
+            msg = messages[0]
+            if msg.structure_too_large or msg.size > 15 * 1024 * 1024:
+                raise mail_error("TOO_LARGE")
+            for part in msg.parts:
+                if part.part_id == attachment_id and part.attachment:
+                    if part.size > 14 * 1024 * 1024:
+                        raise mail_error("TOO_LARGE")
+                    part.content = self._peek(client, uid, attachment_id, part.size + 1)
+                    if len(part.content) != part.size:
+                        raise mail_error("TOO_LARGE")
+                    return part
+            raise mail_error("NOT_FOUND")
+
+        return self._read(operation)

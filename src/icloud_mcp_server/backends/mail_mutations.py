@@ -13,10 +13,10 @@ from imapclient.util import to_bytes
 
 from ..core.errors import CalendarError
 from ..core.mail_compose import RAW_DRAFT_CAP
-from ..core.mail_models import mail_error, message_ref
+from ..core.mail_models import address_key, mail_error, message_ref
 
 
-def append_once(client: Any, folder: str, raw: bytes) -> bytes:
+def append_once(client: Any, folder: str, raw: bytes, *, sent: bool = False) -> bytes:
     """IMAPClient 4.3 append framing, retaining the tagged response type.
 
     Public append() calls _checkok then discards typ. Its exception type is also
@@ -25,7 +25,11 @@ def append_once(client: Any, folder: str, raw: bytes) -> bytes:
     """
     typ, data = client._raw_command(
         b"APPEND",
-        [to_bytes(client._normalise_folder(folder)), b"(\\Draft \\Seen)", literal(raw)],
+        [
+            to_bytes(client._normalise_folder(folder)),
+            b"(\\Seen)" if sent else b"(\\Draft \\Seen)",
+            literal(raw),
+        ],
         uid=False,
     )
     if typ in {"NO", "BAD"}:
@@ -81,22 +85,26 @@ class ImapDrafts:
         if not self.allow_writes:
             raise mail_error("WRITES_DISABLED")
 
-    def _raw_read(self, client: Any, ref: str) -> tuple[bytes, tuple[str, ...]]:
+    def _raw_read(
+        self, client: Any, ref: str, *, cap: int = RAW_DRAFT_CAP
+    ) -> tuple[bytes, tuple[str, ...]]:
         _, _, uid = self._open(client, ref)
-        row = client.fetch([uid], ["RFC822.SIZE", "FLAGS"]).get(uid)
+        row = client.fetch([uid], ["RFC822.SIZE", "FLAGS", "BODYSTRUCTURE"]).get(uid)
         if not row:
             raise mail_error("NOT_FOUND")
-        if int(row.get(b"RFC822.SIZE", RAW_DRAFT_CAP + 1)) > RAW_DRAFT_CAP:
+        if int(row.get(b"RFC822.SIZE", cap + 1)) > cap:
             raise mail_error("TOO_LARGE")
-        raw = self._peek(client, uid, "", RAW_DRAFT_CAP + 1)
-        if len(raw) > RAW_DRAFT_CAP or len(raw) != int(row[b"RFC822.SIZE"]):
+        from .imap_backend import structure_parts
+        structure_parts(row.get(b"BODYSTRUCTURE", ()))
+        raw = self._peek(client, uid, "", cap + 1)
+        if len(raw) > cap or len(raw) != int(row[b"RFC822.SIZE"]):
             raise mail_error("TOO_LARGE")
         return raw, tuple(
             f.decode() if isinstance(f, bytes) else str(f) for f in row.get(b"FLAGS", ())
         )
 
-    def read_raw(self, ref: str) -> tuple[bytes, tuple[str, ...]]:
-        return self._read(lambda c: self._raw_read(c, ref))
+    def read_raw(self, ref: str, *, cap: int = RAW_DRAFT_CAP) -> tuple[bytes, tuple[str, ...]]:
+        return self._read(lambda c: self._raw_read(c, ref, cap=cap))
 
     def sent_before(self, address: str) -> tuple[bool, bool]:
         from .imap_backend import resolve, text
@@ -118,7 +126,7 @@ class ImapDrafts:
                 for field in ("to", "cc", "bcc"):
                     for item in getattr(envelope, field, None) or ():
                         addr = text(item.mailbox) + "@" + text(item.host)
-                        found |= addr.casefold() == address.casefold()
+                        found |= address_key(addr) == address_key(address)
             return found, len(uids) <= 50 and len(rows) == len(newest)
 
         return self._read(operation)
@@ -135,7 +143,7 @@ class ImapDrafts:
         if len(uids) != 1:
             return None
         ref = message_ref(box.mailbox_id, validity, int(uids[0]))
-        content, flags = self._raw_read(client, ref)
+        content, flags = self._raw_read(client, ref, cap=15 * 1024 * 1024)
         return ref if stored_as_sent(content, raw) and {"\\Draft", "\\Seen"} <= set(flags) else None
 
     def find_appended(self, raw: bytes, mailbox_id: str) -> str | None:
@@ -164,8 +172,12 @@ class ImapDrafts:
                 self.last_appenduid = mapping is not None
                 if mapping:
                     ref = message_ref(box.mailbox_id, *mapping)
-                    content, flags = self._raw_read(client, ref)
-                    return ref if stored_as_sent(content, raw) and {"\\Draft", "\\Seen"} <= set(flags) else None
+                    content, flags = self._raw_read(client, ref, cap=15 * 1024 * 1024)
+                    return (
+                        ref
+                        if stored_as_sent(content, raw) and {"\\Draft", "\\Seen"} <= set(flags)
+                        else None
+                    )
                 return self._find_appended(client, raw, box.mailbox_id)
             except CalendarError:
                 if submitted:
@@ -174,6 +186,53 @@ class ImapDrafts:
             except Exception:  # noqa: BLE001 - never log wire response or retry a write
                 self._disconnect()
                 raise mail_error("OUTCOME_UNKNOWN" if submitted else "MAIL_UNREACHABLE") from None
+
+    def append_sent(self, raw: bytes, mailbox_id: str) -> bool:
+        from .imap_backend import resolve
+
+        self._write_guard()
+        with self._lock:
+            try:
+                client = self._connect()
+                box = resolve(self._boxes(client), "sent")
+                if box.mailbox_id != mailbox_id:
+                    raise mail_error("MAILBOX_NOT_FOUND")
+                response_code(client, "APPENDUID", None)
+                answer = append_once(client, box.name, raw, sent=True)
+                mapping = uid_mapping(response_code(client, "APPENDUID", answer))
+                if mapping:
+                    ref = message_ref(box.mailbox_id, *mapping)
+                else:
+                    validity = self._select(client, box)
+                    mid = str(BytesParser().parsebytes(raw)["Message-ID"])
+                    uids = client.search(["HEADER", "Message-ID", literal(mid.encode("ascii"))])
+                    if len(uids) != 1:
+                        return False
+                    ref = message_ref(box.mailbox_id, validity, int(uids[0]))
+                content, flags = self._raw_read(client, ref, cap=15 * 1024 * 1024)
+                return stored_as_sent(content, raw) and "\\Seen" in flags
+            except Exception:  # noqa: BLE001 - never repeat APPEND after a lost answer
+                self._disconnect()
+                raise mail_error("OUTCOME_UNKNOWN") from None
+
+    def find_original(self, mid: str) -> Any:
+        def operation(client: Any) -> str | None:
+            found = []
+            for box in self._boxes(client):
+                if box.role not in {"inbox", "sent", "archive"}:
+                    continue
+                validity = self._select(client, box)
+                uids = sorted(
+                    client.search(["HEADER", "Message-ID", literal(mid.encode("ascii"))])
+                )[-50:]
+                for uid in uids:
+                    h = self._peek(client, int(uid), "HEADER", 65536)
+                    if str(BytesParser().parsebytes(h).get("Message-ID", "")) == mid:
+                        found.append(message_ref(box.mailbox_id, validity, int(uid)))
+            return found[0] if len(found) == 1 else None
+
+        ref = self._read(operation)
+        return self.get_message(ref) if ref else None
 
     def safe_move(
         self,
@@ -201,7 +260,7 @@ class ImapDrafts:
                 caps = {text(c).upper() for c in client.capabilities()}
                 if not caps & {"MOVE", "UIDPLUS"}:
                     raise mail_error("MOVE_UNSUPPORTED")
-                old, flags = self._raw_read(client, ref)
+                old, flags = self._raw_read(client, ref, cap=15 * 1024 * 1024)
                 if (expected_hash and hashlib.sha256(old).hexdigest() != expected_hash) or (
                     expected_flags is not None and sorted(flags) != expected_flags
                 ):
@@ -212,7 +271,7 @@ class ImapDrafts:
                     raise mail_error("MESSAGE_CHANGED")
                 # Recheck source after writable SELECT; UIDVALIDITY alone is insufficient.
                 row = client.fetch([uid], ["RFC822.SIZE", "FLAGS"]).get(uid, {})
-                current = self._peek(client, uid, "", RAW_DRAFT_CAP + 1)
+                current = self._peek(client, uid, "", 15 * 1024 * 1024 + 1)
                 if current != old or sorted(text(f) for f in row.get(b"FLAGS", ())) != sorted(
                     flags
                 ):
@@ -228,12 +287,14 @@ class ImapDrafts:
                 if mapping is None:
                     raise mail_error("OUTCOME_UNKNOWN")
                 dest_ref = message_ref(dest.mailbox_id, *mapping)
-                copied, _ = self._raw_read(client, dest_ref)  # EXAMINE destination
+                copied, _ = self._raw_read(
+                    client, dest_ref, cap=15 * 1024 * 1024
+                )  # EXAMINE destination
                 writable = False
                 mid = str(BytesParser().parsebytes(old).get("Message-ID", ""))
                 if (
                     not mid
-                    or copied != old
+                    or not stored_as_sent(copied, old)
                     or str(BytesParser().parsebytes(copied).get("Message-ID", "")) != mid
                 ):
                     raise mail_error("OUTCOME_UNKNOWN")
@@ -243,7 +304,7 @@ class ImapDrafts:
                     source_row = client.fetch([uid], ["FLAGS"]).get(uid, {})
                     if (
                         int(status[b"UIDVALIDITY"]) != validity
-                        or self._peek(client, uid, "", RAW_DRAFT_CAP + 1) != old
+                        or self._peek(client, uid, "", 15 * 1024 * 1024 + 1) != old
                         or sorted(text(f) for f in source_row.get(b"FLAGS", ())) != sorted(flags)
                     ):
                         raise mail_error("MESSAGE_CHANGED")

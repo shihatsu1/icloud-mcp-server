@@ -11,10 +11,12 @@ from typing import Any, TypeVar
 from ..backends.mail_base import MailBackend
 from ..config import MailSettings
 from .errors import CalendarError
-from .mail_drafts import MailDrafts
 from .mail_models import NOTICE, MailMessage, mail_error, message_ref
 from .mail_parse import headers, parse_parts, part_text
+from .mail_replies import MailReplies
 from .mail_search import oldest, validate_filters
+from .mail_send import MailSend, SendTransport
+from .send_ledger import SendLedger
 from .timezones import get_zone, zone_label
 from .writes import PendingStore
 
@@ -22,10 +24,20 @@ log = logging.getLogger("icloud_mcp_server.mail")
 T = TypeVar("T")
 
 
-class MailService(MailDrafts):
+class MailService(MailSend, MailReplies):
     def __init__(
-        self, backend: MailBackend, settings: MailSettings, *, store: PendingStore | None = None
+        self,
+        backend: MailBackend,
+        settings: MailSettings,
+        *,
+        store: PendingStore | None = None,
+        smtp: SendTransport | None = None,
+        send_ledger: SendLedger | None = None,
     ):
+        if settings.allow_mail_send and (smtp is None or send_ledger is None):
+            raise ValueError("ALLOW_MAIL_SEND requires a durable send store and SMTP transport.")
+        self.smtp = smtp
+        self.send_ledger = send_ledger
         self.backend = backend
         self.settings = settings
         self._init_drafts(store)

@@ -12,7 +12,7 @@ from email.parser import BytesParser
 from email.utils import format_datetime, getaddresses, make_msgid
 from typing import Any
 
-from .mail_models import mail_error
+from .mail_models import address_key, mail_error
 
 RAW_DRAFT_CAP = 256 * 1024
 FIELDS = ("from_address", "to", "cc", "bcc", "subject", "body_text")
@@ -69,7 +69,7 @@ def clean(value: Any, cap: int, *, single: bool = False) -> str:
         raise mail_error("INVALID_INPUT")
     if len(value) > cap:
         raise mail_error("TOO_LARGE")
-    if single and any(c in value for c in "\r\n\t"):
+    if single and any(unicodedata.category(c) == "Cc" for c in value):
         raise mail_error("INVALID_INPUT")
     return "".join(c for c in value if unicodedata.category(c) not in {"Cc", "Cf"} or c in "\n\t")
 
@@ -79,7 +79,7 @@ def validate(fields: dict[str, Any], own: tuple[str, ...]) -> dict[str, Any]:
         raise mail_error("INVALID_INPUT")
     supplied_sender = fields.get("from_address")
     sender = address((own[0] if own else "") if supplied_sender is None else supplied_sender)
-    if sender.casefold() not in {a.casefold() for a in own}:
+    if address_key(sender) not in {address_key(a) for a in own}:
         raise mail_error("FROM_NOT_ALLOWED")
     result: dict[str, Any] = {"from_address": sender}
     recipients: list[str] = []

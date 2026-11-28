@@ -1,6 +1,6 @@
 # iCloud Mail tools (Phase 2)
 
-Status: Phase 3 step 3 implements six read tools and opt-in create/update drafts plus confirm_change. Sending and all other write tools below remain planned. Not deployed; real draft writes UNVERIFIED. Written 2026-11-28. Design and reasons:
+Status: Phase 3 step 4 implements six read tools, opt-in drafts/replies/forwards and separately opt-in sending. Organising tools remain planned. Not deployed; real draft writes UNVERIFIED. Written 2026-11-28. Design and reasons:
 [MAIL_DESIGN.md](MAIL_DESIGN.md). iCloud behaviour marked **UNVERIFIED** there stays unverified here.
 All addresses and mail below are invented.
 
@@ -442,3 +442,10 @@ Format as today: `CODE: message Next step: …`.
 7. `confirm_send` with the matching fields sends it.
 
 The billing address is mentioned to you as something the message asked for. Nothing is done with it.
+
+## Phase 3 step 4 implementation differences (2026-11-28)
+- MAIL_SEND_STORE selects firestore (GOOGLE_CLOUD_PROJECT/FIRESTORE_DATABASE, one document) or file:<absolute path> (local only); memory is test-only. MAIL_SENT_COPY defaults none, optionally append. Automatic iCloud Sent copies are still UNVERIFIED; the preview describes only this server's configured action, without assuming probe results.
+- Forward drafts retain the original's In-Reply-To/References too, so send previews can recompute sender-controlled recipient origins. Origin lookup is bounded to newest 50 Message-ID candidates in each Inbox/Sent/Archive; missing/ambiguous originals carry ORIGINS_UNKNOWN. Forwarding warnings are also shown on Fwd: subjects.
+- Additional fixed warnings: ORIGINS_UNKNOWN, HIDDEN_CHECK_INCOMPLETE, PARTS_DIFFER. PREVIEW_MEMORY_LIMIT refuses previews beyond the shared 30MB sealed payload budget (including retained mail outcomes); send/forward raw cap is 15MB, copied attachments 14MB encoded /10MB decoded. Malformed transfer encodings and unsupported MIME headers/parts fail closed.
+- Send token replays return their recorded outcome without submitting; a fresh preview or confirm competing for an existing durable claim gives ALREADY_SENT/SEND_UNKNOWN_PENDING. The smoke test uses a read-only ledger check if successful cleanup removed the original draft.
+- Real SMTP delivery, automatic Sent behavior and production Firestore remain UNVERIFIED. No live send was executed during implementation.

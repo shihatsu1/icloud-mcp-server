@@ -52,6 +52,14 @@ def mail_error(code: str) -> CalendarError:
             "SOURCE_IS_TRASH": "Nothing may be removed from Trash. Restore in Mail.",
             "OUTCOME_UNKNOWN": "The mailbox outcome is unknown. Recheck the same token; never retry the write.",
             "DRAFT_UNKNOWN_PENDING": "An identical draft has an unknown outcome. Recheck its token.",
+            "SEND_DISABLED": "Mail sending is disabled.",
+            "SEND_STORE_UNAVAILABLE": "The durable send store is unavailable; nothing was submitted.",
+            "SEND_REJECTED": "The mail server refused the message; nothing was sent.",
+            "ALREADY_SENT": "This message has already been sent. Check Mail.",
+            "SEND_UNKNOWN_PENDING": "An earlier send may have succeeded. Do not retry; check Mail.",
+            "CONFIRM_MISMATCH": "The confirmation fields must equal the preview.",
+            "RATE_LIMITED": "The rolling send limit has been reached.",
+            "PREVIEW_MEMORY_LIMIT": "Pending mail previews exceed the memory limit. Wait for previews to expire.",
             "INVALID_INPUT": "Invalid mail input or stale cursor.",
             "UNSUPPORTED_ATTACHMENT": "This attachment cannot be safely returned as text.",
             "ATTACHMENT_UNREADABLE": "The attachment could not be decoded.",
@@ -127,3 +135,9 @@ class MailMessage:
     envelope: Any = field(default=None, repr=False)
 
     structure_too_large: bool = False
+
+
+def address_key(address: str) -> str:
+    """Mailbox identity: local parts stay exact; only domains ignore case."""
+    local, separator, domain = address.rpartition("@")
+    return local + separator + domain.casefold()

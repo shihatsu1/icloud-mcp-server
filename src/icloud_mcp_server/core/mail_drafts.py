@@ -10,8 +10,10 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from .errors import CalendarError
-from .mail_compose import FIELDS, compose, parse_draft, validate, warning
-from .mail_models import mail_error, parse_ref
+from .mail_compose import FIELDS, parse_draft, validate, warning
+from .mail_models import address_key, mail_error, parse_ref
+from .mail_outgoing import attachment_descriptors, compose_outgoing
+from .mail_pending import MailPendingStore, inspect_token
 from .writes import OperationRecord, Outcome, PendingChange, PendingStore
 
 if TYPE_CHECKING:
@@ -26,7 +28,7 @@ class MailDrafts:
     settings: MailSettings
 
     def _init_drafts(self, store: PendingStore | None) -> None:
-        self.store = store if store is not None else PendingStore(max_confirms=20)
+        self.store = store if store is not None else MailPendingStore(max_confirms=20)
         self._draft_lock = threading.RLock()
 
     def _writes_enabled(self) -> None:
@@ -43,11 +45,11 @@ class MailDrafts:
         self, fields: dict[str, Any]
     ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
         warnings, labels = [], []
-        own = {a.casefold() for a in self.settings.mail_from_addresses}
+        own = {address_key(a) for a in self.settings.mail_from_addresses}
         for key in ("to", "cc", "bcc"):
             for address in fields[key]:
                 complete = True
-                if address.casefold() in own:
+                if address_key(address) in own:
                     label = "own"
                 else:
                     try:
@@ -121,8 +123,16 @@ class MailDrafts:
     ) -> dict[str, Any]:
         box_id = self._role("drafts")
         warnings, labels = self._warnings(new)
-        raw, mid = compose(new)
-        shown = {**new, "from": new["from_address"], "attachments": []}
+        attachments = payload.pop("_attachments", [])
+        raw, mid = compose_outgoing(new, attachments)
+        shown = {
+            **new,
+            "from": new["from_address"],
+            "attachments": attachment_descriptors(attachments),
+        }
+        for item in extra.pop("extra_warnings", []):
+            if item not in warnings:
+                warnings.append(item)
         preview: dict[str, Any] = {
             "action": action,
             "mailbox": "drafts",
@@ -141,7 +151,12 @@ class MailDrafts:
             if not payload["move_old"]:
                 warnings.append(warning("OLD_DRAFT_STAYS"))
         else:
-            preview.update(shown)
+            preview.update(shown, **extra)
+            preview["untrusted_fields"].extend([k for k in ("answering",) if k in extra])
+        origins = {w.get("address") for w in warnings if w["code"] == "FROM_MESSAGE_HEADER"}
+        for label in labels:
+            if label["label"] == "new" and label["address"] in origins:
+                label["label"] = "from_message"
         operation_id = secrets.token_hex(8)
         token, expires = self.store.issue(
             PendingChange(
@@ -204,6 +219,7 @@ class MailDrafts:
     def confirm_change(self, confirm_token: str, principal: str | None = None) -> dict[str, Any]:
         with self._draft_lock:
             self._writes_enabled()
+            inspect_token(self.store, confirm_token, principal, sending=False)
             redeemed = self.store.redeem(confirm_token, principal)
             if redeemed.record:
                 record = redeemed.record

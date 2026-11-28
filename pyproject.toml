@@ -50,7 +50,7 @@ check_untyped_defs = false
 
 # Strict for the write protocol and mail core; third-party adapters have separate overrides.
 [[tool.mypy.overrides]]
-module = ["icloud_mcp_server.core.changes", "icloud_mcp_server.core.writes", "icloud_mcp_server.httplog", "icloud_mcp_server.core.mail_compose", "icloud_mcp_server.core.mail_drafts", "icloud_mcp_server.core.mail_models", "icloud_mcp_server.core.mail_html", "icloud_mcp_server.core.mail_parse", "icloud_mcp_server.core.mail_service", "icloud_mcp_server.mail_server"]
+module = ["icloud_mcp_server.core.changes", "icloud_mcp_server.core.writes", "icloud_mcp_server.httplog", "icloud_mcp_server.core.mail_compose", "icloud_mcp_server.core.send_ledger", "icloud_mcp_server.core.mail_send", "icloud_mcp_server.core.mail_replies", "icloud_mcp_server.core.mail_outgoing", "icloud_mcp_server.core.mail_pending", "icloud_mcp_server.core.mail_drafts", "icloud_mcp_server.core.mail_models", "icloud_mcp_server.core.mail_html", "icloud_mcp_server.core.mail_parse", "icloud_mcp_server.core.mail_service", "icloud_mcp_server.mail_server"]
 disallow_untyped_defs = true
 disallow_incomplete_defs = true
 check_untyped_defs = true

@@ -68,6 +68,16 @@ class Transport:
             )
             row = {
                 b"RFC822.SIZE": len(raw),
+                b"BODYSTRUCTURE": (
+                    b"TEXT",
+                    b"PLAIN",
+                    (b"CHARSET", b"utf-8"),
+                    None,
+                    None,
+                    b"BASE64",
+                    len(raw),
+                    1,
+                ),
                 b"FLAGS": self.flags.get((self.selected, uid), ()),
                 b"ENVELOPE": env,
             }
@@ -444,7 +454,13 @@ def test_append_failure_before_submission_is_not_applied(monkeypatch, failure):
 
 @pytest.mark.parametrize(
     "suffix,expected",
-    [(b"", "applied"), (b"\r\n", "applied"), (b"\r\n\r\n", "unknown"), (b"x", "unknown"), (b"\n", "unknown")],
+    [
+        (b"", "applied"),
+        (b"\r\n", "applied"),
+        (b"\r\n\r\n", "unknown"),
+        (b"x", "unknown"),
+        (b"\n", "unknown"),
+    ],
 )
 @pytest.mark.parametrize("fault", [None, "missing_appenduid"])
 def test_only_one_added_crlf_is_accepted_as_the_saved_draft(suffix, expected, fault):
@@ -466,3 +482,61 @@ def test_update_works_when_the_server_adds_a_crlf():
     assert second["result"] == "applied"
     assert second["detail"] == ["Old draft moved to Trash."]
     assert len(client.boxes["Drafts"]) == 1 and len(client.boxes["Trash"]) == 1
+
+
+def test_sent_copy_seen_once_and_icloud_crlf_verified():
+    client, backend, _ = setup()
+
+    def sent_command(command, args, uid=True):
+        assert command == b"APPEND" and uid is False
+        assert args[1] == b"(\\Seen)"
+        return "OK", [client.append(args[0].decode(), args[2], ("\\Seen",))]
+
+    client._raw_command = sent_command
+    assert backend.append_sent(draft_bytes(), mailbox_id("Sent"))
+    assert client.flags[("Sent", 1)] == (b"\\Seen",)
+    assert sum(c[0] == "append" for c in client.commands) == 1
+    assert all(c[2] for c in client.commands if c[0] == "select")
+
+
+def test_sent_append_lost_reply_is_never_retried():
+    client, backend, _ = setup("lost_append")
+
+    def sent_command(command, args, uid=True):
+        assert args[1] == b"(\\Seen)"
+        return "OK", [client.append(args[0].decode(), args[2], ("\\Seen",))]
+
+    client._raw_command = sent_command
+    with pytest.raises(CalendarError) as exc:
+        backend.append_sent(draft_bytes(), mailbox_id("Sent"))
+    assert exc.value.code == "OUTCOME_UNKNOWN"
+    assert sum(c[0] == "append" for c in client.commands) == 1
+
+
+def test_raw_metadata_caps_and_structure_checked_before_peek():
+    client, backend, _ = setup()
+    client.boxes["Drafts"][1] = draft_bytes()
+    ref = message_ref(mailbox_id("Drafts"), 17, 1)
+    original = client.fetch
+
+    def metadata(uids, items):
+        rows = original(uids, items)
+        if "BODYSTRUCTURE" in items:
+            rows[1][b"BODYSTRUCTURE"] = ()  # malformed resource must not be downloaded
+        return rows
+
+    client.fetch = metadata
+    with pytest.raises(CalendarError) as exc:
+        backend.read_raw(ref, cap=15 * 1024 * 1024)
+    assert exc.value.code == "TOO_LARGE"
+    assert not any(any("BODY.PEEK" in i for i in c[3]) for c in client.commands if c[0] == "fetch")
+
+
+@pytest.mark.parametrize('field', ['To', 'Cc', 'Bcc'])
+@pytest.mark.parametrize('recipient,mailed', [
+    ('Alice@EXAMPLE.NET', True), ('alice@example.net', False),
+])
+def test_sent_before_preserves_local_case(field, recipient, mailed):
+    client, backend, _ = setup()
+    client.boxes['Sent'][1] = f'{field}: Alice@example.net\r\n\r\nbody'.encode()
+    assert backend.sent_before(recipient) == (mailed, True)
