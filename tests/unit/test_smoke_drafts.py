@@ -118,3 +118,36 @@ def test_smoke_interrupted_old_cleanup_never_copies_source_twice(
     assert [c for c in client.commands if c == ("copy", "Drafts", (1,))] == [
         ("copy", "Drafts", (1,))
     ]
+
+
+@pytest.mark.parametrize("edit", ["body", "flags"])
+def test_smoke_cleanup_refuses_draft_changed_after_verification(
+    monkeypatch, tmp_path, capsys, edit
+):
+    module = load_script()
+    monkeypatch.setenv("ICLOUD_TEST_WRITES", "yes")
+    creds = MailCredentials("owner@example.com", "owner", "synthetic")
+    monkeypatch.setattr(module, "load_mail_credentials", lambda: creds)
+    monkeypatch.setattr(module, "LEDGER", tmp_path / "ledger.jsonl")
+    client = Transport()
+    backend = ImapBackend(creds, allow_writes=True, client_factory=lambda *a, **k: client)
+    safe_move = backend.safe_move
+    calls = 0
+
+    def edit_before_move(ref, destination, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:  # update cleanup is first; final smoke cleanup is second
+            uid = next(iter(client.boxes["Drafts"]))
+            if edit == "body":
+                client.boxes["Drafts"][uid] += b"edited"
+            else:
+                client.flags[("Drafts", uid)] = (b"\\Draft",)
+        return safe_move(ref, destination, **kwargs)
+
+    monkeypatch.setattr(backend, "safe_move", edit_before_move)
+    monkeypatch.setattr(module, "ImapBackend", lambda *a, **k: backend)
+    assert module.main() == 1
+    assert "test_drafts_may_remain=1" in capsys.readouterr().out
+    assert len(client.boxes["Drafts"]) == 1
+    assert len(client.boxes["Trash"]) == 1

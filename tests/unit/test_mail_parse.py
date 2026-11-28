@@ -358,10 +358,10 @@ def test_white_text_on_non_default_background(background, incomplete):
 
 
 @pytest.mark.parametrize("color", ["red", "black"])
-def test_unknown_background_only_warns_for_default_color_match(color):
+def test_unknown_background_warns_for_every_foreground(color):
     result = html_to_text(f'<p style="background:url(image);color:{color}">message</p>')
     assert result.text == "message"
-    assert not result.hidden_content_removed and not result.hidden_check_incomplete
+    assert not result.hidden_content_removed and result.hidden_check_incomplete
 
 
 def test_background_shorthand_color_still_hides_matching_text():
@@ -564,7 +564,6 @@ def test_ordinary_unsupported_rules_do_not_warn(selector, style):
         "width:calc(100% - 4px)",
         "height:var(--height)",
         "max-height:calc(100vh - 10px)",
-        "background:linear-gradient(red, blue)",
         "color:rgb(255, 0, 0)",
         "color:rgba(0, 0, 0, 1)",
         "color:hsl(0, 50%, 50%)",
@@ -579,7 +578,7 @@ def test_harmless_inline_functions_do_not_warn(style):
 @pytest.mark.parametrize(
     "style",
     [
-        "left:-100px",
+        "position:absolute;left:-100px",
         "text-indent:-999px",
         "overflow:hidden;width:0",
         "overflow-y:hidden;max-height:0",
@@ -645,3 +644,136 @@ def test_unapplied_rule_that_matches_text_to_background_is_reported(style, flagg
     assert result.text == "SECRET"  # never drop text on a rule that was not applied
     assert result.hidden_check_incomplete is flagged
 
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "clip-path:inset(100%)",
+        "clip:rect(0,0,0,0)",
+        "transform:scale(0)",
+        "filter:opacity(0)",
+        "background:linear-gradient(red, blue)",
+        "mask-image:url(mask)",
+        "max-width:0",
+        "zoom:0",
+        "color-adjust:exact",
+        "color:rgb(255 255 255)",
+        "color:mystery",
+        "color:mystery;background:mystery",
+        "color:red;background:mystery",
+        "color:hsl(0 100% 50%)",
+        "color:red;background:rgb(0 0 0)",
+    ],
+)
+def test_unevaluated_visibility_keeps_text_and_warns(style):
+    msg = mail()
+    msg.set_content(f'<p style="{style}">SECRET</p>', subtype="html")
+    result = parse_message(msg.as_bytes())
+    assert result["untrusted"]["body"] == "SECRET"
+    assert result["hidden_check_incomplete"]
+    assert not result["hidden_content_removed"]
+
+
+@pytest.mark.parametrize(
+    "hide,restore",
+    [
+        ("display:none", "display:block"),
+        ("visibility:hidden", "visibility:visible"),
+        ("opacity:0", "opacity:1"),
+        ("font-size:0", "font-size:12px"),
+        ("color:white", "color:red"),
+        ("overflow:hidden;width:0", "overflow:visible"),
+    ],
+)
+def test_unsupported_selector_can_restore_hidden_text(hide, restore):
+    result = html_to_text(f"<style>.x{{{hide}}}p.x{{{restore}}}</style><p class=x>VISIBLE</p>")
+    assert result.text == "VISIBLE"
+    assert result.hidden_check_incomplete and not result.hidden_content_removed
+
+
+@pytest.mark.parametrize("parent,visible", [("visibility:hidden", True), ("display:none", False)])
+def test_descendant_visibility_visible_overrides_only_visibility(parent, visible):
+    result = html_to_text(
+        f'<div style="{parent}">hidden<span style="visibility:visible">VISIBLE</span></div>'
+    )
+    assert result.text == ("VISIBLE" if visible else "")
+    assert result.hidden_content_removed
+    assert not result.hidden_check_incomplete
+
+
+@pytest.mark.parametrize(
+    "position,incomplete,hidden",
+    [
+        ("", False, False),
+        ("position:static;", False, False),
+        ("position:relative;", True, False),
+        ("position:absolute;", False, True),
+        ("position:fixed;", False, True),
+    ],
+)
+@pytest.mark.parametrize("offset", ["left", "top", "right", "bottom"])
+def test_negative_offsets_require_positioning_context(position, incomplete, hidden, offset):
+    result = html_to_text(f'<p style="{position}{offset}:-999px">VISIBLE</p>')
+    assert result.text == ("" if hidden else "VISIBLE")
+    assert result.hidden_content_removed == hidden
+    assert result.hidden_check_incomplete == incomplete
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "color:orange",
+        "color:rebeccapurple",
+        "color:rgb(12, 34, 56)",
+        "color:#123abc",
+        "margin:-10px;font:12px Arial;width:0",
+        "transform:none;filter:none",
+        "clip:auto;clip-path:none;max-width:none;zoom:1",
+    ],
+)
+def test_ordinary_mail_visibility_stays_quiet(style):
+    result = html_to_text(f'<p style="{style}">VISIBLE</p>')
+    assert result.text == "VISIBLE"
+    assert not result.hidden_content_removed and not result.hidden_check_incomplete
+
+
+@pytest.mark.parametrize(
+    "hide,restore",
+    [
+        ("visibility:hidden", "visibility:visible"),
+        ("opacity:0", "opacity:1"),
+        ("font-size:0", "font:12px Arial"),
+        ("color:white", "color:red"),
+        ("display:none", "all:initial"),
+    ],
+)
+def test_unsupported_restoring_rules_keep_links(hide, restore):
+    result = html_to_text(
+        f'<style>.x{{{hide}}}a.x{{{restore}}}</style><a class=x href="target">VISIBLE</a>'
+    )
+    assert result.text == "VISIBLE"
+    assert result.links == [{"text": "VISIBLE", "url": "target"}]
+    assert result.hidden_check_incomplete and not result.hidden_content_removed
+
+
+@pytest.mark.parametrize("paint", ["color:mystery", "background:mystery", "color:rgb(1 2 3)"])
+def test_unsupported_rules_with_unresolved_paints_warn(paint):
+    result = html_to_text(f"<style>p{{{paint}}}</style><p>VISIBLE</p>")
+    assert result.text == "VISIBLE"
+    assert result.hidden_check_incomplete and not result.hidden_content_removed
+
+
+@pytest.mark.parametrize("color", ["orange", "rebeccapurple", "lightblue", "darkblue"])
+def test_named_colors_match_their_background(color):
+    result = html_to_text(f'<p style="color:{color};background:{color}">SECRET</p>')
+    assert result.text == "" and result.hidden_content_removed
+    assert not result.hidden_check_incomplete
+
+
+@pytest.mark.parametrize(
+    "ordinary", ["color:red", "width:100%", "font:12px Arial", "visibility:visible"]
+)
+def test_unrelated_unsupported_rules_do_not_make_display_none_uncertain(ordinary):
+    result = html_to_text(f'<style>p{{{ordinary}}}</style><p style="display:none">SECRET</p>')
+    assert result.text == "" and result.hidden_content_removed
+    assert not result.hidden_check_incomplete

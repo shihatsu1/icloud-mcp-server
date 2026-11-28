@@ -7,6 +7,7 @@ confirmation submits APPEND. Prints fixed labels, booleans/counts/timings/codes.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import secrets
@@ -133,12 +134,9 @@ def main() -> int:
             trash = resolve(backend._boxes(client), "trash")
             validity = backend._select(client, trash)
             uids = client.search(["HEADER", "Message-ID", literal(old_mid.encode("ascii"))])
-            return (
-                len(uids) == 1
-                and stored_as_sent(
-                    backend._raw_read(client, message_ref(trash.mailbox_id, validity, uids[0]))[0],
-                    old_raw,
-                )
+            return len(uids) == 1 and stored_as_sent(
+                backend._raw_read(client, message_ref(trash.mailbox_id, validity, uids[0]))[0],
+                old_raw,
             )
 
         in_trash = backend._read(old_in_trash)
@@ -179,13 +177,17 @@ def main() -> int:
 
                     ref = backend._read(locate)
                     if ref:
-                        content, _ = backend.read_raw(ref)
-                        if (
-                            str(BytesParser().parsebytes(content).get("Message-ID", "")) != mid
-                            or not stored_as_sent(content, raw)
-                        ):
+                        content, flags = backend.read_raw(ref)
+                        if str(
+                            BytesParser().parsebytes(content).get("Message-ID", "")
+                        ) != mid or not stored_as_sent(content, raw):
                             raise CalendarError("MESSAGE_CHANGED", "Cleanup identity mismatch.")
-                        backend.safe_move(ref, "trash")
+                        backend.safe_move(
+                            ref,
+                            "trash",
+                            expected_hash=hashlib.sha256(content).hexdigest(),
+                            expected_flags=sorted(flags),
+                        )
                         if backend.find_appended(raw, box_id):
                             raise CalendarError("OUTCOME_UNKNOWN", "Test draft remains.")
                     print(
