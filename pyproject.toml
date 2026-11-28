@@ -13,6 +13,9 @@ dependencies = [
     "pydantic>=2",
     "tzdata",
     "py-key-value-aio[firestore,wrappers-encryption]>=0.4.6,<0.5",
+    "imapclient>=3",
+    "beautifulsoup4>=4.12",
+    "certifi>=2026.10.19",
 ]
 
 [project.scripts]
@@ -47,7 +50,7 @@ check_untyped_defs = false
 
 # Strict where a mistake can corrupt a calendar: the write protocol and the CalDAV write path.
 [[tool.mypy.overrides]]
-module = ["icloud_mcp_server.core.changes", "icloud_mcp_server.core.writes", "icloud_mcp_server.httplog"]
+module = ["icloud_mcp_server.core.changes", "icloud_mcp_server.core.writes", "icloud_mcp_server.httplog", "icloud_mcp_server.core.mail_models", "icloud_mcp_server.core.mail_html", "icloud_mcp_server.core.mail_parse", "icloud_mcp_server.core.mail_service", "icloud_mcp_server.mail_server"]
 disallow_untyped_defs = true
 disallow_incomplete_defs = true
 check_untyped_defs = true

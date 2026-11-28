@@ -5,6 +5,11 @@ from __future__ import annotations
 from fastmcp.exceptions import ToolError
 
 NEXT_STEPS = {
+    "MAIL_UNREACHABLE": "Try mail again later.",
+    "MAILBOX_NOT_FOUND": "Call list_mailboxes for the current mailboxes.",
+    "TOO_LARGE": "Use Mail to read this content, or request a smaller item.",
+    "UNSUPPORTED_ATTACHMENT": "Open the attachment in Mail, with care.",
+    "ATTACHMENT_UNREADABLE": "Open the attachment in Mail, with care.",
     "PERMISSION_DENIED": "Grant calendar access to the helper in System Settings, Privacy & Security, Calendars.",
     "ICLOUD_UNREACHABLE": "Retry in a minute; check Apple's system status page.",
     "CREDENTIALS_REJECTED": (

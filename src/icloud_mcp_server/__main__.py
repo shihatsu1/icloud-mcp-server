@@ -16,10 +16,10 @@ from starlette.middleware import Middleware
 
 from .auth import AuthConfigError, AuthSettings, build_auth, owner_check
 from .backends.caldav_backend import CalDavBackend
-from .config import Settings
+from .config import MailSettings, Settings
 from .core.service import CalendarService
 from .httplog import RequestTiming
-from .secrets import MissingCredentials, load_credentials
+from .secrets import MissingCredentials, load_credentials, load_mail_credentials
 from .server import build_server
 from .state import build_client_storage
 
@@ -31,6 +31,7 @@ def _parser(env: Mapping[str, str] | None = None) -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="icloud-mcp-server", description="iCloud calendar MCP server (read-only unless writes are enabled)."
     )
+    p.add_argument("--service", choices=("calendar", "mail"), default=env.get("SERVICE", "calendar"))
     p.add_argument("--host", default="127.0.0.1", help="bind address (the container uses 0.0.0.0)")
     p.add_argument("--port", type=int, default=int(env.get("PORT", "8080")), help="default: $PORT or 8080")
     p.add_argument("--dev-no-auth", action="store_true", help="NO authentication; localhost only")
@@ -52,7 +53,17 @@ def _parser(env: Mapping[str, str] | None = None) -> argparse.ArgumentParser:
 
 def build(args: argparse.Namespace, env: Mapping[str, str]):
     """Build the server or raise SystemExit-worthy errors as (message, code) via ValueError."""
-    settings = Settings.from_env(env)
+    is_mail = args.service == "mail"
+    if args.service not in {"calendar", "mail"}:
+        raise ValueError("SERVICE must be calendar or mail.")
+    if is_mail:
+        if env.get("ENABLE_MAIL", "").lower() not in {"1", "true", "yes", "on"}:
+            raise ValueError("Mail mode requires ENABLE_MAIL=true.")
+        if any(env.get(key, "").lower() in {"1", "true", "yes", "on"} for key in ("ALLOW_MAIL_WRITES", "ALLOW_MAIL_SEND")):
+            raise ValueError("Mail writes and sending are not built yet.")
+        if args.allow_writes:
+            raise ValueError("Mail writes are not built yet.")
+    settings = Settings() if is_mail else Settings.from_env(env)
     allow = args.allow_writes or settings.allow_writes
     names = frozenset(n.strip() for n in args.writable_calendars.split(",") if n.strip()) or settings.writable_calendars
     ids = frozenset(n.strip() for n in args.writable_calendar_ids.split(",") if n.strip()) or settings.writable_calendar_ids
@@ -84,6 +95,17 @@ def build(args: argparse.Namespace, env: Mapping[str, str]):
             raise ValueError(f"Authentication is not configured: {exc}.") from None
         auth = build_auth(auth_settings, storage)
         tool_auth = owner_check(auth_settings.owner_id)
+
+    if is_mail:
+        from .backends.imap_backend import ImapBackend
+        from .core.mail_service import MailService
+        from .mail_server import build_mail_server
+
+        try:
+            mail_creds = load_mail_credentials(env)
+        except MissingCredentials as exc:
+            raise ValueError(str(exc)) from None
+        return build_mail_server(MailService(ImapBackend(mail_creds), MailSettings.from_env(env)), auth=auth, tool_auth=tool_auth)
 
     try:
         creds = load_credentials(env)

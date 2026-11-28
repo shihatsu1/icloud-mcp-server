@@ -55,3 +55,37 @@ def load_credentials(env: Mapping[str, str] | None = None) -> Credentials:
             "-a <apple-id> -w"
         )
     return Credentials(apple_id=apple_id, password=password)
+
+
+@dataclass(frozen=True)
+class MailCredentials:
+    address: str
+    imap_user: str
+    password: str = field(repr=False)
+
+    def __repr__(self) -> str:
+        return f"MailCredentials(address={self.address!r}, imap_user={self.imap_user!r}, password=<hidden>)"
+
+
+def _mail_from_keychain(address: str) -> str | None:
+    try:
+        out = subprocess.run(
+            ["security", "find-generic-password", "-s", "icloud-mcp-server-mail", "-a", address, "-w"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    value = out.stdout.strip()
+    return value if out.returncode == 0 and value else None
+
+
+def load_mail_credentials(env: Mapping[str, str] | None = None) -> MailCredentials:
+    """Mail uses its own password exclusively; never the calendar credential."""
+    env = os.environ if env is None else env
+    address = env.get("ICLOUD_MAIL_ADDRESS", "").strip()
+    if not address or "@" not in address:
+        raise MissingCredentials("ICLOUD_MAIL_ADDRESS is required and must be an email address.")
+    password = env.get("ICLOUD_MAIL_APP_PASSWORD", "").strip() or _mail_from_keychain(address)
+    if not password:
+        raise MissingCredentials("No mail app-specific password found. Set ICLOUD_MAIL_APP_PASSWORD or the icloud-mcp-server-mail Keychain item.")
+    return MailCredentials(address, env.get("ICLOUD_IMAP_USER", "").strip() or address.split("@")[0], password)

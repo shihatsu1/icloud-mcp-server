@@ -15,7 +15,13 @@ A hosted MCP server that lets **Claude** read, and with your confirmation change
 
 ## Not built
 
-A local EventKit mode is **not built**: `helper/` is a placeholder and `spike/` only tests macOS Calendar permission. There is no iCloud Mail module (design notes only: [docs/MAIL.md](docs/MAIL.md)), no invitations or RSVP, and this is not full Google Calendar parity.
+A local EventKit mode is **not built**: `helper/` is a placeholder and `spike/` only tests macOS Calendar permission. There are no invitations or RSVP, and this is not full Google Calendar parity.
+
+## iCloud Mail (in progress, not deployed)
+
+A separate "iCloud Mail" server mode (`--service mail`, `ENABLE_MAIL=true`) built from the same code. **Step 1 is read-only:** `list_mailboxes`, a basic `search_messages` (newest first), `get_message`, `get_attachment_text` (txt, csv, md, json, ics). No drafts, sending, moving or flags yet, and no SMTP code. The read code was checked against the owner's real mailbox with `scripts/smoke_mail.py` (read-only, counts only) on 2026-11-28; the MCP server itself is not deployed or connected to Claude.
+
+It needs its own app-specific password (`ICLOUD_MAIL_APP_PASSWORD`, or Keychain service `icloud-mcp-server-mail`), `ICLOUD_MAIL_ADDRESS`, and optionally `ICLOUD_IMAP_USER` and `MAIL_LOG=off`. `scripts/probe_mail.py` is a read-only capability check. Design: [docs/MAIL_DESIGN.md](docs/MAIL_DESIGN.md); tools: [docs/MAIL_TOOLS.md](docs/MAIL_TOOLS.md); risks: [SECURITY.md](SECURITY.md).
 
 ## Develop
 
@@ -34,6 +40,7 @@ Real-iCloud tests are opt-in and touch only a calendar named exactly `TEST` ([do
 - [docs/DESIGN.md](docs/DESIGN.md): architecture, trade-offs, blast radius
 - [docs/RUNBOOK-CLOUDRUN.md](docs/RUNBOOK-CLOUDRUN.md): first deploy, routine release, rollback
 - [docs/TESTING.md](docs/TESTING.md): what is tested and what is not
+- [docs/MAIL_DESIGN.md](docs/MAIL_DESIGN.md), [docs/MAIL_TOOLS.md](docs/MAIL_TOOLS.md): iCloud Mail design and tool spec
 - [docs/reviews/](docs/reviews/): the 2026-11-03 assessment and the improvement prompt
 
 ## License

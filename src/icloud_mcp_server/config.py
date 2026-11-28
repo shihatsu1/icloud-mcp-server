@@ -39,3 +39,23 @@ class Settings:
             writable_calendars=frozenset(_csv(env.get("WRITABLE_CALENDARS"))),
             writable_calendar_ids=frozenset(_csv(env.get("WRITABLE_CALENDAR_IDS"))),
         )
+
+
+@dataclass(frozen=True)
+class MailSettings:
+    mail_from_addresses: tuple[str, ...] = ()
+    display_timezones: tuple[str, ...] = DEFAULT_DISPLAY
+    mail_log: bool = True
+
+    def __post_init__(self) -> None:
+        for name in self.display_timezones:
+            get_zone(name)
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> MailSettings:
+        env = os.environ if env is None else env
+        return cls(
+            mail_from_addresses=_csv(env.get("MAIL_FROM_ADDRESSES")) or _csv(env.get("ICLOUD_MAIL_ADDRESS")),
+            display_timezones=_csv(env.get("DISPLAY_TIMEZONES")) or DEFAULT_DISPLAY,
+            mail_log=env.get("MAIL_LOG", "").lower() != "off",
+        )

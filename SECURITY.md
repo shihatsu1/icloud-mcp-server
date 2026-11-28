@@ -24,9 +24,18 @@ An iCloud app-specific password is **not limited to Calendar**. Per Apple, it le
 
 It does not reveal your Apple ID password. Whether it reaches other iCloud data (Drive, Photos) is **UNVERIFIED**; Apple's page does not list scope.
 
-**Mail module (when enabled):** it uses the same password, so it does not widen this exposure. It does add two risks:
-- **Prompt injection through email.** Anyone can send you text aimed at the AI. In v1 the module can only read mail and create drafts (no send, delete, move or attachment download), so the worst a hijacked model can do through it is read mail and propose a draft you must still confirm and send by hand. This reduces the risk; it does not remove it.
-- **Data leaves your account.** Anything the model reads is sent to the AI provider (Anthropic) under their terms. The server limits result sizes and logs no mail content.
+**Mail server (separate service, in progress):** it uses its **own** app-specific password so you can revoke mail alone. That is not containment: either password opens Mail, Contacts and Calendar. Whoever holds one can read all mail (including password-reset links and codes), send as you, and move or delete mail; this server's own limits do not bind a thief.
+
+| Mail item | Where |
+|---|---|
+| Mail app-specific password | Secret store as `ICLOUD_MAIL_APP_PASSWORD`; locally Keychain service `icloud-mcp-server-mail`. Never falls back to the calendar password |
+| Mail content | Read live over IMAP (verified TLS); not written to disk |
+| Logs | Tool, mailbox role, counts, size bucket, status, time, error code. No addresses, subjects, bodies or attachment names. `MAIL_LOG=off` silences them |
+
+- **Today it is read-only** (no drafts, send, move or flags). Later steps add changes behind preview and confirm; see [docs/MAIL_DESIGN.md](docs/MAIL_DESIGN.md).
+- **Prompt injection.** Anyone can email you text aimed at the AI. Mail text is labelled `untrusted` and hidden HTML is dropped where recognised. This reduces the risk; it does not remove it, and a misled model may also have other connectors in the same chat.
+- **Data leaves your account.** Anything the model reads is sent to the AI provider (Anthropic).
+- **Revoke:** remove the mail app-specific password at account.apple.com, then `security delete-generic-password -s icloud-mcp-server-mail` on your Mac, and later the mail connector and its OAuth app.
 
 **A possible future improvement:** Apple documents an authorisation flow that avoids app-specific passwords, but it is a pilot for "supported" apps with no published way for us to qualify ([Apple developer forum](https://developer.apple.com/forums/thread/825772), Sep to Oct 2026). Not available today.
 

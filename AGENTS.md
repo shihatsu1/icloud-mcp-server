@@ -44,7 +44,12 @@ github.com/shihatsu1/icloud-mcp-server. Design: `docs/DESIGN.md`; tool spec: `do
 - Tools: `preview_create_event`, `preview_update_event`, `preview_delete_event` (never write) and `confirm_change` (the only write: single-use 5-minute token, version re-check, re-read and compare). Details in `docs/TOOLS.md`.
 - Off by default. `ALLOW_WRITES=true` plus `WRITABLE_CALENDAR_IDS=<cal-...>` (preferred; wins) or `WRITABLE_CALENDARS=<names>` (names shared by two calendars are refused); startup refuses writes with no calendar named or with `--dev-no-auth`. Live setting: TEST, Personal, Work, School, Church. MLBB and Calendar are deliberately read-only.
 - Real-iCloud tests only ever touch the calendar named exactly `TEST`: `scripts/create_test_calendar.py` (a write to the real account; ask first), then `ICLOUD_APPLE_ID=<id> ICLOUD_TEST_WRITES=yes uv run pytest -m integration tests/integration -q`.
-- Deferred on purpose: attendees/invites, `respond_to_event`, Mail. Full matrix: `docs/FEATURES.md`.
+- Deferred on purpose: attendees/invites, `respond_to_event`. Mail is a separate service (below). Full matrix: `docs/FEATURES.md`.
+
+## Mail (started 2026-11-28; step 1 read-only, not deployed)
+- Spec: `docs/MAIL_DESIGN.md`, `docs/MAIL_TOOLS.md`. Run with `--service mail` and `ENABLE_MAIL=true`; own password (Keychain `icloud-mcp-server-mail`), never the calendar one. Code: `backends/{imap_backend,fake_mail}.py`, `core/mail_*.py`, `mail_server.py`.
+- Phases stop for the owner's approval. Rules: read with `EXAMINE`/`BODY.PEEK` only; all message text under `untrusted`; no plain `EXPUNGE`/`CLOSE`; delete means move to Trash; no recipient is blocked but never-mailed ones are warned and confirmed by address.
+- `scripts/probe_mail.py` is read-only and owner-run; it decides the move and Sent behaviour.
 
 ## Write-path rules (do not regress; tests exist for each)
 - python-caldav deletes unconditionally and sends `If-Match` only with a STRONG ETag: the backend requires a strong ETag equal to the previewed version (`VERSION_UNAVAILABLE` otherwise) and uses `save(precondition="etag")` / `delete(if_match=tag, precondition="etag")`.
