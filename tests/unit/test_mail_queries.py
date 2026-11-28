@@ -179,7 +179,7 @@ def test_hostile_thread_ids_ignored(token):
     assert thread_ids(("References: " + token + "\r\n\r\n").encode()) == []
 
 
-def test_thread_id_limit_and_two_rounds():
+def test_thread_id_limit_and_local_transitive_closure():
     from icloud_mcp_server.core.mail_search import thread_ids
 
     assert (
@@ -197,10 +197,10 @@ def test_thread_id_limit_and_two_rounds():
     service = make(
         {"INBOX": [raw(mid=f"<id{i}>", refs=f"<id{i - 1}>" if i else None) for i in range(5)]}
     )
-    # Start at the oldest message; two rounds reach only two more descendants.
+    # Start at the oldest message; local closure reaches every descendant.
     ref = service.search_messages()["messages"][-1]["message_ref"]
     result = service.get_thread(ref)
-    assert len(result["messages"]) == 3 and result["truncated"]
+    assert len(result["messages"]) == 5 and not result["truncated"]
 
 
 @pytest.mark.parametrize(
@@ -530,3 +530,39 @@ def test_smoke_counts_each_reason_once_per_message_in_each_folder(capsys):
         ):
             assert f"{role} incomplete_reason {reason}=0" in output
     assert "bodyword" not in output
+
+
+def test_thread_subject_candidates_exclude_strangers_and_changed_subject():
+    service = make({"INBOX": [
+        raw(subject="Topic", mid="<root>"),
+        raw(subject="Re: Topic", mid="<reply>", refs="<root>"),
+        raw(subject="Topic", mid="<stranger>"),
+        raw(subject="Different", mid="<changed>", refs="<root>"),
+    ]})
+    ref = service.search_messages()["messages"][-1]["message_ref"]
+    result = service.get_thread(ref)
+    assert [m["message_ref"].split(".")[-1] for m in result["messages"]] == ["1", "2"]
+    assert result["may_be_incomplete"]
+
+
+@pytest.mark.parametrize("subject", ["", "Re: x", "Ｆｗｄ： Ｒｅ： ［タグ］ Re: Fw: [list] 日本語 会議"])
+def test_thread_subject_normalization_and_short_fallback(subject):
+    service = make({"INBOX": [
+        raw(subject=subject, mid="<root>"),
+        raw(subject="Re: 日本語 会議", mid="<reply>", refs="<root>"),
+        raw(subject="日本語 会議", mid="<stranger>"),
+    ]})
+    ref = service.search_messages()["messages"][-1]["message_ref"]
+    result = service.get_thread(ref)
+    assert len(result["messages"]) == 2
+
+
+@pytest.mark.parametrize("subject, expected", [
+    ("Re: Fwd: Fw: [list] Ｒｅ： Ｆｗ： ［タグ］ 日本語", "日本語"),
+    ("Re:\u200b [tag] Topic\x00", "Topic"),
+    ("Re: " + "a" * 250, "a" * 200),
+])
+def test_thread_base_subject(subject, expected):
+    from icloud_mcp_server.core.mail_search import base_subject
+
+    assert base_subject(subject) == expected

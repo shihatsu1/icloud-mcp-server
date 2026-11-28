@@ -4,6 +4,7 @@ import logging
 import re
 import ssl
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -69,7 +70,7 @@ class RecordingClient:
     def select_folder(self, folder, readonly=False):
         assert readonly is True
         self.selects.append((folder, readonly))
-        return {b"UIDVALIDITY": self.validity}
+        return {b"UIDVALIDITY": self.validity, b"EXISTS": 3}
 
     def search(self, criteria):
         return [1, 2, 3]
@@ -78,7 +79,7 @@ class RecordingClient:
         self.fetches.append((list(uids), items))
         assert all(
             i in {"RFC822.SIZE", "BODYSTRUCTURE", "FLAGS", "INTERNALDATE", "ENVELOPE"}
-            or re.fullmatch(r"BODY\.PEEK\[(?:HEADER|[1-9][0-9.]*)\]<0\.[0-9]+>", i)
+            or re.fullmatch(r"BODY\.PEEK\[(?:HEADER|HEADER.FIELDS \(MESSAGE-ID REFERENCES IN-REPLY-TO\)|[1-9][0-9.]*)\]<0\.[0-9]+>", i)
             for i in items
         )
         result = {}
@@ -95,7 +96,7 @@ class RecordingClient:
                     section = item.split("[")[1].split("]")[0]
                     values[f"BODY[{section}]<0>".encode()] = (
                         RAW_HEADER
-                        if section == "HEADER"
+                        if section.startswith("HEADER")
                         else b"private-body"
                         if section == "1"
                         else b"aGVsbG8="
@@ -531,7 +532,7 @@ def test_overview_fetches_envelope_only_and_keeps_seen(setup_backend):
     assert calls[1][:2] == ["UNSEEN", "SINCE"]
 
 
-def test_thread_command_bound_ids_and_candidate_caps(setup_backend):
+def test_thread_command_bound_and_candidate_caps(setup_backend):
     from icloud_mcp_server.config import MailSettings
     from icloud_mcp_server.core.mail_service import MailService
 
@@ -541,12 +542,9 @@ def test_thread_command_bound_ids_and_candidate_caps(setup_backend):
         commands.append("LIST")
         or [((), b"/", folder) for folder in ("INBOX", "Sent Messages", "Archive", "Custom")]
     )
-    selected = None
     original_select, original_fetch = client.select_folder, client.fetch
 
     def select(folder, readonly=False):
-        nonlocal selected
-        selected = folder
         commands.append("EXAMINE")
         return original_select(folder, readonly)
 
@@ -554,23 +552,14 @@ def test_thread_command_bound_ids_and_candidate_caps(setup_backend):
         commands.append("SEARCH")
         assert all(not isinstance(item, (list, tuple)) for item in criteria)
 
-        def values(items):
-            for item in items:
-                if isinstance(item, list):
-                    yield from values(item)
-                elif isinstance(item, bytes):
-                    yield item
-
-        tokens = list(values(criteria))
-        assert len(set(tokens)) <= 20
-        assert all(t.startswith(b"<") and t.endswith(b">") and b"\r" not in t for t in tokens)
+        assert criteria == ["SUBJECT", b"private-subject"]
         return list(range(1, 152))
 
     def fetch(uids, items):
         commands.append("FETCH")
         result = original_fetch(uids, items)
         for row in result.values():
-            # Round two learns 19 more IDs, but cannot exceed 20 overall.
+            # More than 20 header IDs still reports truncation.
             header = (
                 b"Message-ID: <root@example.com>\r\nReferences: "
                 + b" ".join(f"<id{i}@example.com>".encode() for i in range(30))
@@ -578,7 +567,11 @@ def test_thread_command_bound_ids_and_candidate_caps(setup_backend):
             )
             if len(commands) <= 3:
                 header = b"Message-ID: <root@example.com>\r\n\r\n"
-            row[b"BODY[HEADER]<0>"] = header
+            row[b"ENVELOPE"] = SimpleNamespace(subject=b"private-subject")
+            for key in [k for k in row if k.upper().startswith(b"BODY[HEADER")]:
+                del row[key]
+            # A server may echo the field list quoted and in another case.
+            row[b'Body[Header.Fields ("Message-ID" "References" "In-Reply-To")]<0>'] = header
         return result
 
     client.select_folder, client.search, client.fetch = select, search, fetch
@@ -592,14 +585,27 @@ def test_thread_command_bound_ids_and_candidate_caps(setup_backend):
     result = MailService(backend, MailSettings()).get_thread(ref)
     assert len(result["messages"]) == 50 and result["truncated"]
     assert (
-        len(commands) + 3 == 38
-    )  # plus connection CAPABILITY, LOGIN, authenticated CAPABILITY = 38
-    assert commands.count("SEARCH") == 8 and commands.count("FETCH") == 17
+        len(commands) + 3 == 22
+    )  # plus connection CAPABILITY, LOGIN, authenticated CAPABILITY = 22
+    assert commands.count("LIST") == 1
+    assert commands.count("SEARCH") == 4 and commands.count("FETCH") == 9
     assert all(len(uids) <= 50 for uids, _ in client.fetches)
     assert all(
-        not item.startswith("BODY.PEEK") or item == "BODY.PEEK[HEADER]<0.65536>"
+        not item.startswith("BODY.PEEK")
+        or item == "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID REFERENCES IN-REPLY-TO)]<0.65536>"
         for _, items in client.fetches
         for item in items
+    )
+    assert client.flags == (b"\\Seen",)
+    assert [uids for uids, _ in client.fetches[1:]] == [
+        list(range(151, 101, -1)), list(range(101, 51, -1))
+    ] * 4
+    assert all(
+        set(items) == {
+            "FLAGS", "INTERNALDATE", "ENVELOPE", "RFC822.SIZE", "BODYSTRUCTURE",
+            "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID REFERENCES IN-REPLY-TO)]<0.65536>",
+        }
+        for _, items in client.fetches
     )
 
 
@@ -701,7 +707,7 @@ def test_thread_flat_criteria_on_real_imapclient_wire(setup_backend, literal_plu
     wire = b"".join(sent)
     assert wire == expected
     assert b"(" not in wire and b")" not in wire and b" )" not in wire
-    assert criteria_seen[0][:4] == ["OR", "HEADER", "Message-ID", b"<one@example.com>"]
+    assert criteria_seen[0] == ["HEADER", "References", b"<one@example.com>"]
 
 
 def test_unexpected_exception_warns_class_only_once(setup_backend, caplog):
@@ -719,3 +725,34 @@ def test_unexpected_exception_warns_class_only_once(setup_backend, caplog):
     assert records[0].getMessage() == "RuntimeError"
     assert records[0].exc_info is None and records[0].stack_info is None
     assert "sensitive" not in caplog.text
+
+
+def test_thread_empty_folder_skips_search(setup_backend, monkeypatch):
+    backend, client, _ = setup_backend
+    monkeypatch.setitem(globals(), "RAW_HEADER", b"Message-ID: <root>\r\n\r\n")
+    client.list_folders = lambda: [((), b"/", n) for n in ("INBOX", "Archive")]
+    def select(folder, readonly=False):
+        assert readonly
+        return {b"UIDVALIDITY": 17, b"EXISTS": 1 if folder == "INBOX" else 0}
+    client.select_folder = select
+    client.search = Mock(return_value=[1])
+    from icloud_mcp_server.core.mail_models import mailbox_id
+    backend.get_thread(message_ref(mailbox_id("INBOX"), 17, 1), 50)
+    client.search.assert_called_once_with(["HEADER", "References", b"<root>"])
+    assert client.flags == (b"\\Seen",)
+
+
+def test_thread_japanese_subject_utf8_literal(setup_backend):
+    from icloud_mcp_server.core.mail_models import mailbox_id
+    backend, client, _ = setup_backend
+    original = client.fetch
+    def fetch(uids, items):
+        rows = original(uids, items)
+        for row in rows.values():
+            row[b"ENVELOPE"] = SimpleNamespace(subject=b"=?utf-8?b?UmU6IOaXpeacrOiqng==?=")
+        return rows
+    client.fetch = fetch
+    client.search = Mock(return_value=[1])
+    backend.get_thread(message_ref(mailbox_id("INBOX"), 17, 1), 50)
+    client.search.assert_called_once_with(["SUBJECT", "日本語".encode()], charset="UTF-8")
+    assert client.flags == (b"\\Seen",)

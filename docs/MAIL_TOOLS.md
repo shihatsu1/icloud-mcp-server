@@ -135,8 +135,19 @@ is hidden. Discarded metadata does not set `hidden_content_removed`.
 ### 3.5 `get_thread`
 Input: `message_ref`, `limit?` (max 50).
 Output: `{"messages": [search-result items plus "mailbox"], "may_be_incomplete": true, "truncated": false}`,
-oldest first. Matched by `Message-ID`/`References` in inbox, sent, archive and the message's folder. These
-headers are sender-controlled. No bodies.
+oldest first. One pass through inbox, sent, archive and the message's folder, with one folder LIST.
+Each nonempty folder gets one flat `SUBJECT` literal search using the target's base subject (RFC 2047
+decoded; repeated leading Re:/Fwd:/Fw:/[tag], including full-width variants, removed; control/format
+characters stripped; capped at 200 characters). Non-ASCII searches use `CHARSET UTF-8`.
+An empty or shorter-than-3-character base subject instead uses one flat `HEADER References` search
+for the first References ID, or the target's Message-ID when References is absent.
+Only the newest 100 candidates per folder are fetched, in batches of 50: summary metadata and bounded
+`BODY.PEEK[HEADER.FIELDS (MESSAGE-ID REFERENCES IN-REPLY-TO)]`, with no message bodies or read-status changes.
+Membership requires an exact `Message-ID`/`References`/`In-Reply-To` link through local transitive closure
+across all fetched candidates; a same-subject stranger is excluded. These headers are sender-controlled.
+Replies whose subjects changed can be missed, as can messages outside the candidate/ID bounds; therefore
+`may_be_incomplete` is always true. `truncated` reports candidate, per-message ID (20), or result caps.
+The command bound is 22 per attempt (44 with one reconnect retry), including connection setup.
 
 ### 3.6 `get_attachment_text`
 Input: `message_ref`, `attachment_id`.

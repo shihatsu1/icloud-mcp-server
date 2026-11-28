@@ -7,6 +7,7 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from email import policy
+from email.header import decode_header
 from email.parser import BytesHeaderParser
 from typing import Any
 
@@ -76,6 +77,32 @@ def validate_filters(values: dict[str, Any]) -> SearchFilters:
         values.get("flagged_only", False),
         values.get("has_attachments"),
     )
+
+
+def base_subject(value: str | bytes) -> str:
+    """Decode RFC 2047 and remove repeated reply/forward/list prefixes for SEARCH."""
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", errors="replace")
+    pieces = []
+    for part, charset in decode_header(value):
+        if isinstance(part, bytes):
+            try:
+                part = part.decode(charset or "ascii", errors="replace")
+            except LookupError:
+                part = part.decode("utf-8", errors="replace")
+        pieces.append(part)
+    subject = "".join(pieces)
+    subject = "".join(c for c in subject if unicodedata.category(c) not in {"Cc", "Cf", "Cs"})
+    # Recognize full-width Latin prefixes without normalizing the actual subject:
+    # the resulting literal must still match the server's original subject text.
+    prefix = re.compile(
+        r"^(?:[rｒＲ][eｅＥ]\s*[:：]|[fｆＦ][wｗＷ](?:[dｄＤ])?\s*[:：]|"
+        r"\[[^\]]*\]|［[^］]*］)\s*", re.IGNORECASE
+    )
+    subject = subject.strip()
+    while match := prefix.match(subject):
+        subject = subject[match.end():].lstrip()
+    return subject[:200]
 
 
 def thread_ids(raw: bytes, *, limit: int = 20) -> list[str]:

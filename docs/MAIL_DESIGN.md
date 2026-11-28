@@ -147,8 +147,19 @@ the probe shows how, those replies are refused and you send them from Mail.
   mailbox, `UIDVALIDITY` and last UID, so a renumbered mailbox invalidates it instead of skipping mail.
 - One mailbox per search. Nothing is cached on disk. One IMAP connection with timeouts; iCloud's connection
   limit is **UNVERIFIED**.
-- Threads: no server threading is assumed. Follow `Message-ID`, `In-Reply-To` and `References` across Inbox,
-  Sent, Archive and the message's own folder, at most 50 messages, and say that it may be incomplete. These
+- Threads: one folder LIST, then one pass across Inbox, Sent, Archive and the message's own folder.
+  EXAMINE readonly and skip SEARCH when EXISTS is zero. Search each nonempty folder once with a flat
+  SUBJECT literal (UTF-8 charset for non-ASCII). Decode RFC 2047, remove repeated Re:/Fwd:/Fw:/[tag]
+  prefixes and full-width variants, strip control/format characters, and cap the base subject at 200 chars.
+  For a base subject shorter than 3 characters, use one flat HEADER References search for the first
+  References ID, or the target's Message-ID if absent. Fetch the newest 100 candidates/folder, 50 per
+  FETCH, with FLAGS, INTERNALDATE, ENVELOPE, RFC822.SIZE, BODYSTRUCTURE and bounded
+  BODY.PEEK[HEADER.FIELDS (MESSAGE-ID REFERENCES IN-REPLY-TO)]; no bodies or read-status changes.
+  Compute transitive closure locally across all candidates using exact Message-ID, In-Reply-To and
+  References tokens (20 IDs/message), and return at most 50 messages. Subject is only a candidate filter:
+  same-subject strangers are excluded, but replies whose subjects changed can be missed. Always report
+  may_be_incomplete; report truncated for candidate, ID or result caps. At most 22 IMAP commands per
+  attempt, 44 with one reconnect retry. These
   headers are sender-controlled, so a stranger can insert mail into a "thread". Each member shows its claimed
   From address (displaying it does not prove who sent it), and thread-wide actions list every message.
 

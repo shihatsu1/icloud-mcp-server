@@ -267,7 +267,9 @@ class ImapBackend(MailQueries):
 
     def _select(self, client: Any, box: Mailbox) -> int:
         try:
-            return int(client.select_folder(box.name, readonly=True)[b"UIDVALIDITY"])
+            status = client.select_folder(box.name, readonly=True)
+            box.total = int(status[b"EXISTS"]) if b"EXISTS" in status else -1
+            return int(status[b"UIDVALIDITY"])
         except imaplib.IMAP4.abort:
             raise
         except imaplib.IMAP4.error:
@@ -307,7 +309,7 @@ class ImapBackend(MailQueries):
             else ["RFC822.SIZE", "BODYSTRUCTURE", "FLAGS", "INTERNALDATE", "ENVELOPE"]
         )
         if headers:
-            items.append("BODY.PEEK[HEADER]<0.65536>")
+            items.append("BODY.PEEK[HEADER.FIELDS (MESSAGE-ID REFERENCES IN-REPLY-TO)]<0.65536>")
         data = client.fetch(uids, items)
         result = []
         for uid in uids:
@@ -329,7 +331,15 @@ class ImapBackend(MailQueries):
                     int(row.get(b"RFC822.SIZE", 0)),
                     tuple(text(f) for f in row.get(b"FLAGS", ())),
                     row.get(b"INTERNALDATE"),
-                    row.get(b"BODY[HEADER]<0>", row.get(b"BODY[HEADER]", b""))[:65536]
+                    # Servers may echo the field list with other casing or quoting.
+                    next(
+                        (
+                            v
+                            for k, v in row.items()
+                            if k.upper().startswith(b"BODY[HEADER.FIELDS") and isinstance(v, bytes)
+                        ),
+                        b"",
+                    )[:65536]
                     if headers
                     else b"",
                     parts,

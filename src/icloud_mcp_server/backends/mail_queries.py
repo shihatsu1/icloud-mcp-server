@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from datetime import date
+from email import policy
+from email.parser import BytesHeaderParser
 from typing import Any
 
 from imapclient.imapclient import literal
 
 from ..core.errors import CalendarError
 from ..core.mail_models import Mailbox, MailMessage, mail_error, message_ref, parse_ref
-from ..core.mail_search import SearchFilters, oldest, thread_ids
+from ..core.mail_search import SearchFilters, base_subject, oldest, thread_ids
 
 
 def criteria_for(filters: SearchFilters) -> list[Any]:
@@ -147,13 +149,14 @@ class MailQueries:
         return self._read(operation)
 
     def get_thread(self, ref: str, limit: int) -> tuple[list[MailMessage], bool]:
-        """At most 38 IMAP commands/attempt (76 with one reconnect retry).
+        """At most 22 IMAP commands/attempt (44 with one reconnect retry).
 
         Connection CAPABILITY+LOGIN+authenticated CAPABILITY 3, LIST 1,
-        target EXAMINE+FETCH 2; two rounds of
-        at most four folders: EXAMINE+SEARCH+two FETCH batches = 32.
-        At most 20 distinct IDs total, 100 candidates/folder/round, 50 per FETCH.
-        No body sections are fetched. The result always reports possible incompleteness.
+        target EXAMINE+FETCH 2; one pass over at most four folders:
+        EXAMINE+SEARCH+two FETCH batches = 16. Empty folders skip SEARCH.
+        At most 100 candidates/folder, 50 per FETCH, 20 IDs/message.
+        Only bounded thread headers and summary metadata are fetched, no bodies.
+        Subject changes can be missed; the result always reports possible incompleteness.
         """
         parse_ref(ref)
 
@@ -176,47 +179,61 @@ class MailQueries:
                 raise mail_error("NOT_FOUND")
             found = {(own.name, uid): target[0]}
             tokens = thread_ids(target[0].headers, limit=21)
-            ids = tokens[:20]
-            searched: set[str] = set()
+            linked = set(tokens[:20])
             truncated = len(tokens) > 20
+            parsed = BytesHeaderParser(policy=policy.compat32).parsebytes(target[0].headers)
+            subject = base_subject(
+                getattr(target[0].envelope, "subject", None) or str(parsed.get("Subject", ""))
+            )
+            if len(subject) >= 3:
+                criteria = ["SUBJECT", literal(subject.encode("utf-8"))]
+            else:
+                # The first References ID is the root; otherwise use Message-ID.
+                roots = thread_ids(
+                    ("References: " + str(parsed.get("References", "")) + "\r\n\r\n").encode(),
+                    limit=1,
+                )
+                root = roots[0] if roots else next(iter(tokens), None)
+                if root is None:
+                    return target, truncated
+                criteria = ["HEADER", "References", literal(root.encode("ascii"))]
             folders = [
                 b for b in boxes if b.role in {"inbox", "sent", "archive"} or b.name == own.name
             ]
-            for _ in range(2):
-                pending = [i for i in ids if i not in searched]
-                if not pending:
-                    break
-                searched.update(pending)
-                clauses = [
-                    ["HEADER", h, literal(i.encode("ascii"))]
-                    for i in pending
-                    for h in ("Message-ID", "References", "In-Reply-To")
-                ]
-                criteria = clauses[-1]
-                for clause in reversed(clauses[:-1]):
-                    criteria = ["OR", *clause, *criteria]
-                for box in folders:
-                    current = self._select(client, box)
-                    candidates = sorted(set(self._search_uids(client, criteria)), reverse=True)
-                    truncated |= len(candidates) > 100
-                    for offset in range(0, min(100, len(candidates)), 50):
-                        messages = self._metadata(
-                            client, box, current, candidates[offset : offset + 50], headers=True
+            candidates_by_key = {}
+            for box in folders:
+                current = self._select(client, box)
+                if box.total == 0:
+                    continue
+                candidates = sorted(
+                    set(self._search_uids(
+                        client, criteria, utf8=len(subject) >= 3 and not subject.isascii()
+                    )),
+                    reverse=True,
+                )
+                truncated |= len(candidates) > 100
+                for offset in range(0, min(100, len(candidates)), 50):
+                    for msg in self._metadata(
+                        client, box, current, candidates[offset : offset + 50], headers=True
+                    ):
+                        tokens = thread_ids(msg.headers, limit=21)
+                        candidates_by_key[(box.name, msg.uid)] = (
+                            msg, set(tokens[:20]), len(tokens) > 20
                         )
-                        for msg in messages:
-                            tokens = thread_ids(msg.headers, limit=21)
-                            if not set(tokens[:20]).intersection(pending):
-                                continue
-                            found[(box.name, msg.uid)] = msg
-                            truncated |= len(tokens) > 20
-                            for token in tokens[:20]:
-                                if token not in ids:
-                                    if len(ids) < 20:
-                                        ids.append(token)
-                                    else:
-                                        truncated = True
+            # Revisit candidates locally until no further ID links are discovered.
+            # This also connects chains fetched in reverse order or across folders.
+            while True:
+                added = False
+                for key, (msg, ids, overflow) in candidates_by_key.items():
+                    if key not in found and linked.intersection(ids):
+                        found[key] = msg
+                        linked.update(ids)
+                        truncated |= overflow
+                        added = True
+                if not added:
+                    break
             messages = sorted(found.values(), key=lambda m: (oldest(m), m.mailbox.name, m.uid))
-            truncated |= len(messages) > limit or bool(set(ids) - searched)
+            truncated |= len(messages) > limit
             return messages[:limit], truncated
 
         return self._read(operation)
