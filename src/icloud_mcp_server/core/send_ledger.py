@@ -117,7 +117,9 @@ class _Ledger:
             if age >= retention:
                 expired.append(claim)
                 continue
-            if record['content_key'] == content or record['message_id_hash'] == message:
+            # Content expires after a day; retain applied claims for the draft's 30-day block.
+            if ((record['content_key'] == content and age < 86400)
+                    or record['message_id_hash'] == message):
                 code = 'ALREADY_SENT' if record['outcome'] == 'applied' else 'SEND_UNKNOWN_PENDING'
                 raise CalendarError(code, 'This message already has a durable send claim.')
             hour += age < 3600

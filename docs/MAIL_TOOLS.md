@@ -312,8 +312,12 @@ keeps them and their hash in the token's sealed record, and records the draft's 
    and the claim stays. A claim with no outcome (crash, restart) is treated as `unknown`.
 
 A reservation is released only when it is certain nothing was submitted. Limits: **5 sends per rolling
-hour, 20 per rolling 24 hours, 10 recipients per message**; `unknown` sends count. `ALREADY_SENT` claims are
-kept 30 days; `unknown` ones block for 24 hours. The store holds hashes, times and outcomes only.
+hour, 20 per rolling 24 hours, 10 recipients per message**; `unknown` sends count. Identical content
+blocks a new send for 24 hours for both `applied` and `unknown`, even from a new draft. The same draft
+(`Message-ID` key) stays blocked for 30 days when `applied`, or 24 hours when `unknown` (including
+unsettled claims). Applied records are retained for 30 days to preserve draft protection; unknown
+records for 24 hours. Future timestamps remain blocked and count toward quotas if the clock rolls
+back. The store holds hashes, times and outcomes only.
 
 `MAIL_UNREACHABLE` and `SEND_STORE_UNAVAILABLE` are used only for failures **before** submission.
 

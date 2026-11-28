@@ -114,14 +114,67 @@ def test_env_never_selects_memory_and_requires_absolute_path(tmp_path):
     assert isinstance(ledger_from_env({'MAIL_SEND_STORE': f'file:{tmp_path}/ledger.json'}), FileSendLedger)
 
 
-def test_applied_retention_thirty_days():
+@pytest.mark.parametrize('outcome', ['applied', 'unknown', None])
+@pytest.mark.parametrize('elapsed', [86400, 86401])
+def test_same_content_new_draft_blocked_for_twenty_four_hours(tmp_path, outcome, elapsed):
+    now = [1000000.0]
+    path = str(tmp_path / 'ledger.json')
+    ledger = FileSendLedger(path, now=lambda: now[0])
+    claim = ledger.reserve(A, B, 1)
+    if outcome is not None:
+        ledger.settle(claim, outcome)
+    expected = 'ALREADY_SENT' if outcome == 'applied' else 'SEND_UNKNOWN_PENDING'
+    now[0] += 23 * 3600 + 59 * 60
+    restarted = FileSendLedger(path, now=lambda: now[0])
+    code(lambda: restarted.reserve(A, 'c' * 64, 1), expected)
+    now[0] = 1000000.0 + elapsed
+    assert restarted.check(A, 'c' * 64) == {'this_hour': 5, 'today': 20}
+    restarted.reserve(A, 'c' * 64, 1)
+    if outcome == 'applied':
+        # Reusing content must not discard the original draft's longer protection.
+        code(lambda: restarted.reserve('d' * 64, B, 1), 'ALREADY_SENT')
+
+
+def test_applied_draft_retention_thirty_days(tmp_path):
+    now = [1000000.0]
+    path = str(tmp_path / 'ledger.json')
+    ledger = FileSendLedger(path, now=lambda: now[0])
+    ledger.settle(ledger.reserve(A, B, 1), 'applied')
+    now[0] += 86401
+    # Persist pruning after the content window, then restart to check draft retention.
+    assert ledger.check(A, 'c' * 64) == {'this_hour': 5, 'today': 20}
+    ledger = FileSendLedger(path, now=lambda: now[0])
+    now[0] = 1000000.0 + 29 * 86400
+    code(lambda: ledger.reserve('d' * 64, B, 1), 'ALREADY_SENT')
+    now[0] = 1000000.0 + 30 * 86400 + 1
+    ledger.reserve('d' * 64, B, 1)
+
+
+@pytest.mark.parametrize('outcome', ['unknown', None])
+def test_unknown_draft_retention_twenty_four_hours(outcome):
     now = [1000000.0]
     ledger = MemorySendLedger(now=lambda: now[0])
-    ledger.settle(ledger.reserve(A, B, 1), 'applied')
-    now[0] += 29 * 86400
-    code(lambda: ledger.check(A, B), 'ALREADY_SENT')
-    now[0] += 86400
-    assert ledger.check(A, B) == {'this_hour': 5, 'today': 20}
+    claim = ledger.reserve(A, B, 1)
+    if outcome is not None:
+        ledger.settle(claim, outcome)
+    now[0] += 23 * 3600 + 59 * 60
+    code(lambda: ledger.reserve('c' * 64, B, 1), 'SEND_UNKNOWN_PENDING')
+    now[0] = 1000000.0 + 86401
+    ledger.reserve('c' * 64, B, 1)
+
+
+@pytest.mark.parametrize('outcome', ['applied', 'unknown', None])
+def test_clock_rollback_keeps_duplicate_blocks_and_quota(outcome):
+    now = [1000000.0]
+    ledger = MemorySendLedger(now=lambda: now[0])
+    claim = ledger.reserve(A, B, 1)
+    if outcome is not None:
+        ledger.settle(claim, outcome)
+    now[0] -= 3600
+    expected = 'ALREADY_SENT' if outcome == 'applied' else 'SEND_UNKNOWN_PENDING'
+    code(lambda: ledger.reserve(A, 'c' * 64, 1), expected)
+    code(lambda: ledger.reserve('c' * 64, B, 1), expected)
+    assert ledger.check('c' * 64, 'd' * 64) == {'this_hour': 4, 'today': 19}
 
 
 def test_file_write_failure_keeps_existing_claim(tmp_path, monkeypatch):
