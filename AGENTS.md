@@ -46,10 +46,14 @@ github.com/shihatsu1/icloud-mcp-server. Design: `docs/DESIGN.md`; tool spec: `do
 - Real-iCloud tests only ever touch the calendar named exactly `TEST`: `scripts/create_test_calendar.py` (a write to the real account; ask first), then `ICLOUD_APPLE_ID=<id> ICLOUD_TEST_WRITES=yes uv run pytest -m integration tests/integration -q`.
 - Deferred on purpose: attendees/invites, `respond_to_event`. Mail is a separate service (below). Full matrix: `docs/FEATURES.md`.
 
-## Mail (started 2026-11-28; step 1 read-only, not deployed)
+## Mail (started 2026-11-28; step 2 built, read-only, not deployed)
 - Spec: `docs/MAIL_DESIGN.md`, `docs/MAIL_TOOLS.md`. Run with `--service mail` and `ENABLE_MAIL=true`; own password (Keychain `icloud-mcp-server-mail`), never the calendar one. Code: `backends/{imap_backend,fake_mail}.py`, `core/mail_*.py`, `mail_server.py`.
 - Phases stop for the owner's approval. Rules: read with `EXAMINE`/`BODY.PEEK` only; all message text under `untrusted`; no plain `EXPUNGE`/`CLOSE`; delete means move to Trash; no recipient is blocked but never-mailed ones are warned and confirmed by address.
-- `scripts/probe_mail.py` is read-only and owner-run; it decides the move and Sent behaviour.
+- `scripts/probe_mail.py` and `scripts/smoke_mail.py` are read-only and owner-run (`! ICLOUD_MAIL_ADDRESS=<address> .venv/bin/python scripts/smoke_mail.py`, counts only). Run the smoke check after any read-path change: offline fakes missed real failures.
+- iCloud (probed 2026-11-28): no `MOVE`, has `UIDPLUS`; only Sent and Trash carry role attributes.
+- IMAPClient 4.3: never pass NESTED criteria lists with literals to `search` (it emits a space before `)` and the server rejects it). Build them flat.
+- Mail HTML: when a style cannot be evaluated, keep the text and set `hidden_check_incomplete`; never drop it (that once emptied real bodies).
+- Known slow: `get_thread` took 11-44 s on a ~2700-message Inbox.
 
 ## Write-path rules (do not regress; tests exist for each)
 - python-caldav deletes unconditionally and sends `If-Match` only with a STRONG ETag: the backend requires a strong ETag equal to the previewed version (`VERSION_UNAVAILABLE` otherwise) and uses `save(precondition="etag")` / `delete(if_match=tag, precondition="etag")`.

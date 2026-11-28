@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -25,7 +26,19 @@ class HTMLText:
     links: list[dict[str, str]]
     hidden_content_removed: bool
     hidden_check_incomplete: bool
+    incomplete_reasons: frozenset[str] = frozenset()
 
+
+INCOMPLETE_REASONS = frozenset(
+    {
+        "oversize_sheet",
+        "escaped_css",
+        "unsupported_selector",
+        "css_function",
+        "unknown_background",
+        "oversize_or_escaped_inline",
+    }
+)
 
 STYLE_CAP = 4096
 STYLESHEET_CAP = 32768
@@ -96,10 +109,27 @@ def _tokens(value: str, separator: str | None = None) -> list[str]:
     return result
 
 
-def _css(style: str) -> tuple[dict[str, str], bool]:
-    result = {}
+@dataclass(frozen=True)
+class _Declaration:
+    value: str
+    priority: tuple[bool, int, int]  # important, specificity, source order
+
+
+def _merge(
+    target: dict[str, _Declaration], source: dict[str, _Declaration], specificity: int | None = None
+) -> None:
+    for key, declaration in source.items():
+        if specificity is not None:
+            important, _, order = declaration.priority
+            declaration = _Declaration(declaration.value, (important, specificity, order))
+        if key not in target or declaration.priority >= target[key].priority:
+            target[key] = declaration
+
+
+def _css(style: str, order: int = 0) -> tuple[dict[str, _Declaration], bool]:
+    result: dict[str, _Declaration] = {}
     incomplete = len(style) > STYLE_CAP
-    for declaration in _tokens(_comments(style), ";"):
+    for i, declaration in enumerate(_tokens(_comments(style), ";")):
         # Never infer visibility from an unreadable declaration. Other declarations
         # still apply, even when the overall inline style exceeds the cap.
         if len(declaration) > STYLE_CAP or "\\" in declaration:
@@ -108,16 +138,26 @@ def _css(style: str) -> tuple[dict[str, str], bool]:
         key, sep, value = declaration.partition(":")
         key = key.strip().lower()
         if sep and key in STYLE_PROPERTIES:
-            result[key] = value.strip().lower().replace("!important", "").strip()
+            value = value.strip().lower()
+            base, bang, suffix = value.rpartition("!")
+            important = bool(bang and suffix.strip() == "important")
+            if important:
+                value = base.rstrip()
+            item = _Declaration(value, (important, 0, order + i))
+            # A shorthand resets the color as well as its other background layers.
+            declarations = {key: item}
+            if key == "background":
+                declarations["background-color"] = item
+            _merge(result, declarations)
     return result, incomplete
 
 
+_ZERO = re.compile(r"[+-]?(0+(?:\.0*)?|\.0+)(?:e[+-]?[0-9]+)?(?:rem|px|pt|em|%)?", re.ASCII)
+
+
 def _zero(value: str) -> bool:
-    for unit in ("rem", "px", "pt", "em", "%"):
-        if value.endswith(unit):
-            value = value[: -len(unit)]
-            break
-    return bool(value) and "0" in value and all(c in "0." for c in value) and value.count(".") <= 1
+    # Inspect the mantissa rather than converting to float (which can underflow).
+    return _ZERO.fullmatch(value.strip().lower()) is not None
 
 
 def _transparent(color: str) -> bool:
@@ -220,16 +260,54 @@ def _hidden(style: dict[str, str]) -> bool:
     return False
 
 
+def _unresolved_hiding_function(style: dict[str, str]) -> bool:
+    """Only unresolved functions on properties that could hide visible text matter.
+
+    Dimensions need clipping to hide; evaluate the merged cascade so overflow
+    supplied by a separate rule or inline declaration is considered as well.
+    """
+    dimensions = ("width", "height", "max-height")
+    clipped = style.get("overflow") == "hidden" or style.get("overflow-y") == "hidden"
+    for key, value in style.items():
+        if "(" not in value:
+            continue
+        if key in {"background", "background-color"}:
+            continue  # unknown paints are checked against actual foreground text
+        if key in dimensions and not clipped:
+            continue
+        if key in {"overflow", "overflow-y"} and not any(
+            _zero(style.get(k, "")) or "(" in style.get(k, "") for k in dimensions
+        ):
+            continue
+        # Recognized color syntax is resolvable unless it nests another function.
+        if (
+            key == "color"
+            and value.startswith(("rgb(", "rgba(", "hsl(", "hsla("))
+            and "(" not in value[value.index("(") + 1 :]
+        ):
+            continue
+        return True
+    return False
+
+
+def _could_hide(declarations: dict[str, _Declaration]) -> bool:
+    style = {key: item.value for key, item in declarations.items()}
+    return (
+        _hidden(style) or _transparent(style.get("color", "")) or _unresolved_hiding_function(style)
+    )
+
+
 def html_to_text(html: str) -> HTMLText:
     if len(html.encode("utf-8", errors="replace")) > BODY_CAP:
         raise mail_error("TOO_LARGE")
     soup = BeautifulSoup(html, "html.parser")
-    rules: dict[str, dict[str, str]] = {}
-    incomplete = False
+    rules: dict[str, dict[str, _Declaration]] = {}
+    source_order = 0
+    reasons: set[str] = set()
     for tag in soup.find_all("style"):
         sheet = tag.get_text()
         if len(sheet) > STYLESHEET_CAP:
-            incomplete = True
+            reasons.add("oversize_sheet")
             continue
         sheet = _comments(sheet)
         offset = 0
@@ -242,24 +320,40 @@ def html_to_text(html: str) -> HTMLText:
                 break
             block = sheet[opening + 1 : closing]
             if "\\" in block:
-                incomplete = True
+                reasons.add("escaped_css")
                 offset = closing + 1
                 continue
-            declarations, partial = _css(block)
-            incomplete |= partial
+            declarations, partial = _css(block, source_order)
+            source_order += len(block) + 1
+            if partial:
+                reasons.add("oversize_sheet")
             for selector in sheet[offset:opening].split(","):
                 selector = selector.strip()
-                if (
+                if "\\" in selector:
+                    reasons.add("escaped_css")
+                elif (
                     selector[:1] in {".", "#"}
                     and len(selector) > 1
                     and all(c.isalnum() or c in "_-" for c in selector[1:])
                 ):
-                    rules.setdefault(selector, {}).update(declarations)
+                    _merge(
+                        rules.setdefault(selector, {}), declarations, 2 if selector[0] == "#" else 1
+                    )
+                elif _could_hide(declarations):
+                    reasons.add("unsupported_selector")
             offset = closing + 1
+
+    @dataclass
+    class Link:
+        url: str
+        text: str = ""
+        image: bool = False
+        hidden_text: bool = False
+
     text: list[str] = []
-    links: list[dict[str, str]] = []
+    links: list[Link] = []
     removed = False
-    stack: list[tuple[Any, int, bool, str, str | None, dict[str, str] | None]] = [
+    stack: list[tuple[Any, int, bool, str, str | None, Link | None]] = [
         (child, 0, False, "#000000", "#ffffff", None) for child in reversed(list(soup.children))
     ]
     while stack:
@@ -272,32 +366,46 @@ def html_to_text(html: str) -> HTMLText:
             value = str(node)
             if hidden or _transparent(color) or bool(color and color == background):
                 removed |= bool(value.strip())
+                if link is not None and value.strip():
+                    link.hidden_text = True
             else:
                 if value.strip() and background is None and color == "#ffffff":
-                    incomplete = True
+                    reasons.add("unknown_background")
                 text.append(value)
                 if link is not None:
-                    link["text"] = (link["text"] + value)[:500]
+                    link.text = (link.text + value)[:500]
             continue
         if not isinstance(node, Tag):
             continue
         if node.name in {"script", "style", "head", "title", "template"}:
             continue
-        style: dict[str, str] = {}
+        cascade: dict[str, _Declaration] = {}
         for cls in node.get_attribute_list("class"):
-            style.update(rules.get("." + str(cls), {}))
-        style.update(rules.get("#" + str(node.get("id", "")), {}))
+            _merge(cascade, rules.get("." + str(cls), {}))
+        _merge(cascade, rules.get("#" + str(node.get("id", "")), {}))
         inline = str(node.get("style", ""))
         declarations, partial = _css(inline)
-        incomplete |= partial
-        style.update(declarations)
+        if partial:
+            reasons.add("oversize_or_escaped_inline")
+        _merge(cascade, declarations, 3)
+        style = {key: item.value for key, item in cascade.items()}
+        if _unresolved_hiding_function(style):
+            reasons.add("css_function")
         color = _color(style.get("color", color))
         if node.has_attr("bgcolor"):
             background = _background(str(node["bgcolor"]), background)
-        if "background" in style:
-            background = _background(style["background"], background)
-        if "background-color" in style and ("background" not in style or background is not None):
-            background = _background(style["background-color"], background)
+        inherited_background = background
+        if "background-color" in style:
+            background = _background(style["background-color"], inherited_background)
+        # A later color cannot remove an image/gradient from the shorthand.
+        if (
+            "background" in style
+            and "(" in style["background"]
+            and _background(style["background"], inherited_background) is None
+        ):
+            background = None
+        if node.name == "img" and link is not None and not hidden and not _hidden(style):
+            link.image = True
         hidden = (
             hidden
             or node.name in {"img", "iframe", "object", "embed"}
@@ -308,9 +416,11 @@ def html_to_text(html: str) -> HTMLText:
         if not hidden:
             if node.name in {"p", "div", "br", "li", "tr", "blockquote", "h1", "h2", "h3"}:
                 text.append("\n")
-            if node.name == "a" and node.get("href") and len(links) < 50:
-                link = {"text": "", "url": str(node["href"])[:1000]}
-                links.append(link)
+            if node.name == "a":
+                link = None
+                if node.get("href") and not (_transparent(color) or color == background):
+                    link = Link(str(node["href"])[:1000])
+                    links.append(link)
         stack.extend(
             (child, depth + 1, hidden, color, background, link)
             for child in reversed(list(node.children))
@@ -325,4 +435,11 @@ def html_to_text(html: str) -> HTMLText:
         else:
             visible.append(char)
             space = False
-    return HTMLText("".join(visible).strip(), links, removed, incomplete)
+    visible_links = [
+        {"text": item.text, "url": item.url}
+        for item in links
+        if item.text.strip() or (item.image and not item.hidden_text)
+    ][:50]
+    return HTMLText(
+        "".join(visible).strip(), visible_links, removed, bool(reasons), frozenset(reasons)
+    )

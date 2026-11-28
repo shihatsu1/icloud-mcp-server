@@ -75,6 +75,12 @@ the hidden-content flag fell from 16 to 2 (Inbox) and 12 to 0 (Sent). Unreadable
 reports `hidden_check_incomplete` (6 of 25 in Inbox), so hidden text can reach the model in such mail, still
 labelled untrusted. No attachment text was read (none eligible).
 
+**Step 2 check, 2026-11-28:** on real iCloud, `from`, ASCII and Japanese `subject`, `text` (5 of 5) and
+`has_attachments` searches worked, as did threads, with no errors and no read-status change. Timings: header
+searches about 2 to 3 s, attachment filter 7 s, **threads 11 s (2 messages) to 44 s (11 messages): too slow,
+to be improved before deployment**. `inbox_overview` ran but had no unread mail to group. Hidden-text check
+incomplete: Inbox 8 of 25 (escaped CSS 6, unsupported selector 2), Sent 0.
+
 ## 2. Credential and blast radius
 
 **Use a second, separate app-specific password for mail.**

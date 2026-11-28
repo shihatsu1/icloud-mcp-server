@@ -1,4 +1,4 @@
-"""Four-tool mail surface, startup isolation and synthetic pagination."""
+"""Six-tool mail surface, startup isolation and synthetic pagination."""
 
 import json
 import logging
@@ -54,6 +54,8 @@ async def test_tools_and_trust_boundary(service, caplog):
                 "search_messages",
                 "get_message",
                 "get_attachment_text",
+                "get_thread",
+                "inbox_overview",
             }
             assert all(t.annotations.read_only_hint is True for t in tools)
             page = (await client.call_tool("search_messages", {})).data

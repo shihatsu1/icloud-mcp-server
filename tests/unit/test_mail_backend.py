@@ -416,3 +416,306 @@ def test_partial_headers_keep_envelope(setup_backend, monkeypatch, raw):
     assert detail["untrusted"]["from"]["address"] == "sender@example.com"
     assert detail["untrusted"]["reply_to"][0]["address"] == "reply@example.com"
     assert detail["untrusted"]["reply_to_truncated"]
+
+
+@pytest.mark.parametrize(
+    "value", ["日本語", 'a"b\\c(d)', ")", "(UNSEEN)", "x) OR ALL (", 'x" SINCE 01-Jan-2000', "a\\b"]
+)
+@pytest.mark.parametrize("literal_plus", [False, True])
+def test_search_values_are_length_framed_on_real_imapclient_wire(value, literal_plus):
+    """Exercise installed IMAPClient 4.3 serialization, with no socket or login."""
+    from imapclient import IMAPClient
+
+    from icloud_mcp_server.backends.mail_queries import criteria_for
+    from icloud_mcp_server.core.mail_search import validate_filters
+
+    sent = []
+    raw = Mock()
+    raw._new_tag.return_value = b"TAG1"
+    raw.send.side_effect = sent.append
+    raw._get_response.return_value = None
+    raw._command_complete.return_value = ("OK", [b"1"])
+    raw._untagged_response.return_value = ("OK", [b"1"])
+    client = object.__new__(IMAPClient)
+    client._imap, client.use_uid = raw, True
+    client.has_capability = lambda _: literal_plus
+    filters = validate_filters({"subject": value, "unread_only": True})
+    assert client.search(criteria_for(filters), charset="UTF-8") == [1]
+    encoded = value.encode("utf-8")
+    expected = (
+        b"TAG1 UID SEARCH CHARSET UTF-8 SUBJECT {"
+        + str(len(encoded)).encode()
+        + (b"+" if literal_plus else b"")
+        + b"}\r\n"
+        + encoded
+        + b" UNSEEN\r\n"
+    )
+    assert b"".join(sent) == expected
+    assert raw._new_tag.call_count == 1
+
+
+def test_search_criteria_utf8_and_metadata_only(setup_backend):
+    from icloud_mcp_server.config import MailSettings
+    from icloud_mcp_server.core.mail_service import MailService
+
+    backend, client, _ = setup_backend
+    calls = []
+
+    def search(criteria, charset=None):
+        calls.append((criteria, charset))
+        return [1, 2, 3]
+
+    client.search = search
+    service = MailService(backend, MailSettings())
+    service.search_messages(
+        limit=1,
+        **{
+            "from": 'a"b\\(x)',
+            "subject": "日本",
+            "to": "owner",
+            "unread_only": True,
+            "flagged_only": True,
+            "since": "2026-01-01",
+            "before": "2026-12-01",
+        },
+    )
+    criteria, charset = calls[0]
+    assert charset == "UTF-8"
+    assert criteria[:6] == ["FROM", b'a"b\\(x)', "TO", b"owner", "SUBJECT", "日本".encode()]
+    assert "UNSEEN" in criteria and "FLAGGED" in criteria
+    assert all(not item.startswith("BODY.PEEK") for _, items in client.fetches for item in items)
+    assert sum(len(uids) for uids, _ in client.fetches) == 1
+
+
+def test_attachment_scan_bound_last_scanned_cursor_and_unknown(setup_backend):
+    from icloud_mcp_server.config import MailSettings
+    from icloud_mcp_server.core.mail_service import MailService
+
+    backend, client, _ = setup_backend
+    client.search = lambda criteria: list(range(1, 1002))
+    original = client.fetch
+
+    def fetch(uids, items):
+        rows = original(uids, items)
+        for row in rows.values():
+            row[b"BODYSTRUCTURE"] = ([STRUCTURE[0][0]] * 101, b"MIXED")
+        return rows
+
+    client.fetch = fetch
+    service = MailService(backend, MailSettings())
+    page = service.search_messages(limit=50, has_attachments=False)
+    assert page["messages"] == [] and page["truncated"]
+    assert page["next_cursor"].endswith(".502")
+    assert len(client.fetches) == 10 and sum(len(u) for u, _ in client.fetches) == 500
+    assert all(len(u) <= 50 for u, _ in client.fetches)
+    assert service.search_messages(limit=1)["messages"][0]["has_attachments"] is None
+    assert service.search_messages(has_attachments=True)["messages"] == []
+
+
+def test_overview_fetches_envelope_only_and_keeps_seen(setup_backend):
+    from icloud_mcp_server.config import MailSettings
+    from icloud_mcp_server.core.mail_service import MailService
+
+    backend, client, _ = setup_backend
+    calls = []
+
+    def search(criteria):
+        calls.append(criteria)
+        return list(range(1, 1002)) if criteria == ["UNSEEN"] else list(range(1, 602))
+
+    client.search = search
+    result = MailService(backend, MailSettings()).inbox_overview()
+    assert result["unread_total"] == 1001 and result["scanned"] == 500 and result["truncated"]
+    assert all(set(items) == {"FLAGS", "INTERNALDATE", "ENVELOPE"} for _, items in client.fetches)
+    assert client.flags == (b"\\Seen",)
+    assert calls[1][:2] == ["UNSEEN", "SINCE"]
+
+
+def test_thread_command_bound_ids_and_candidate_caps(setup_backend):
+    from icloud_mcp_server.config import MailSettings
+    from icloud_mcp_server.core.mail_service import MailService
+
+    backend, client, _ = setup_backend
+    commands = []
+    client.list_folders = lambda: (
+        commands.append("LIST")
+        or [((), b"/", folder) for folder in ("INBOX", "Sent Messages", "Archive", "Custom")]
+    )
+    selected = None
+    original_select, original_fetch = client.select_folder, client.fetch
+
+    def select(folder, readonly=False):
+        nonlocal selected
+        selected = folder
+        commands.append("EXAMINE")
+        return original_select(folder, readonly)
+
+    def search(criteria, charset=None):
+        commands.append("SEARCH")
+        assert all(not isinstance(item, (list, tuple)) for item in criteria)
+
+        def values(items):
+            for item in items:
+                if isinstance(item, list):
+                    yield from values(item)
+                elif isinstance(item, bytes):
+                    yield item
+
+        tokens = list(values(criteria))
+        assert len(set(tokens)) <= 20
+        assert all(t.startswith(b"<") and t.endswith(b">") and b"\r" not in t for t in tokens)
+        return list(range(1, 152))
+
+    def fetch(uids, items):
+        commands.append("FETCH")
+        result = original_fetch(uids, items)
+        for row in result.values():
+            # Round two learns 19 more IDs, but cannot exceed 20 overall.
+            header = (
+                b"Message-ID: <root@example.com>\r\nReferences: "
+                + b" ".join(f"<id{i}@example.com>".encode() for i in range(30))
+                + b"\r\n\r\n"
+            )
+            if len(commands) <= 3:
+                header = b"Message-ID: <root@example.com>\r\n\r\n"
+            row[b"BODY[HEADER]<0>"] = header
+        return result
+
+    client.select_folder, client.search, client.fetch = select, search, fetch
+    ref = message_ref(
+        __import__("icloud_mcp_server.core.mail_models", fromlist=["mailbox_id"]).mailbox_id(
+            "Custom"
+        ),
+        17,
+        1,
+    )
+    result = MailService(backend, MailSettings()).get_thread(ref)
+    assert len(result["messages"]) == 50 and result["truncated"]
+    assert (
+        len(commands) + 3 == 38
+    )  # plus connection CAPABILITY, LOGIN, authenticated CAPABILITY = 38
+    assert commands.count("SEARCH") == 8 and commands.count("FETCH") == 17
+    assert all(len(uids) <= 50 for uids, _ in client.fetches)
+    assert all(
+        not item.startswith("BODY.PEEK") or item == "BODY.PEEK[HEADER]<0.65536>"
+        for _, items in client.fetches
+        for item in items
+    )
+
+
+def test_attachment_filter_prefetch_keeps_full_page_cursor(setup_backend):
+    from icloud_mcp_server.config import MailSettings
+    from icloud_mcp_server.core.mail_service import MailService
+
+    backend, client, _ = setup_backend
+    client.search = lambda criteria: list(range(1, 1002))
+    result = MailService(backend, MailSettings()).search_messages(limit=1, has_attachments=True)
+    assert len(result["messages"]) == 1 and result["next_cursor"].endswith(".1001")
+    assert [uids for uids, _ in client.fetches] == [list(range(1001, 951, -1))]
+
+
+def test_sparse_attachment_search_batches_and_scan_limit(setup_backend):
+    from icloud_mcp_server.config import MailSettings
+    from icloud_mcp_server.core.mail_service import MailService
+
+    backend, client, _ = setup_backend
+    client.search = lambda criteria: list(range(1, 3002))
+    fetch = client.fetch
+
+    def no_attachments(uids, items):
+        rows = fetch(uids, items)
+        for row in rows.values():
+            row[b"BODYSTRUCTURE"] = STRUCTURE[0][0]
+        return rows
+
+    client.fetch = no_attachments
+    service = MailService(backend, MailSettings())
+    first = service.search_messages(limit=1, has_attachments=True)
+    assert first["messages"] == [] and first["next_cursor"].endswith(".2502")
+    assert len(client.fetches) == 10 and all(len(uids) == 50 for uids, _ in client.fetches)
+    second = service.search_messages(limit=1, has_attachments=True, cursor=first["next_cursor"])
+    assert second["messages"] == [] and second["next_cursor"].endswith(".2002")
+    assert client.fetches[10][0][0] == 2501
+
+
+def test_attachment_batch_cursor_consumes_only_returned_page(setup_backend):
+    from icloud_mcp_server.config import MailSettings
+    from icloud_mcp_server.core.mail_service import MailService
+
+    backend, client, _ = setup_backend
+    client.search = lambda criteria: list(range(1, 102))
+    service = MailService(backend, MailSettings())
+    first = service.search_messages(limit=1, has_attachments=True)
+    second = service.search_messages(limit=1, has_attachments=True, cursor=first["next_cursor"])
+    assert first["messages"][0]["message_ref"].endswith(".101")
+    assert second["messages"][0]["message_ref"].endswith(".100")
+    assert first["next_cursor"].endswith(".101") and second["next_cursor"].endswith(".100")
+    assert [len(uids) for uids, _ in client.fetches] == [50, 50]
+
+
+@pytest.mark.parametrize("literal_plus", [False, True])
+def test_thread_flat_criteria_on_real_imapclient_wire(setup_backend, literal_plus, monkeypatch):
+    from imapclient import IMAPClient
+
+    backend, stub, _ = setup_backend
+    monkeypatch.setitem(globals(), "RAW_HEADER", b"Message-ID: <one@example.com>\r\n\r\n")
+    sent = []
+    raw = Mock()
+    raw._new_tag.return_value = b"TAG1"
+    raw.send.side_effect = sent.append
+    raw._get_response.return_value = None
+    raw._command_complete.return_value = ("OK", [b"1"])
+    raw._untagged_response.return_value = ("OK", [b"1"])
+    client = object.__new__(IMAPClient)
+    client._imap, client.use_uid = raw, True
+    client.has_capability = lambda _: literal_plus
+    criteria_seen = []
+
+    def search(criteria):
+        criteria_seen.append(criteria)
+        return client.search(criteria)
+
+    stub.search = search
+    ref = message_ref(backend.list_mailboxes()[0].mailbox_id, 17, 1)
+    backend.get_thread(ref, 50)
+    assert criteria_seen
+    assert all(not isinstance(item, (list, tuple)) for c in criteria_seen for item in c)
+    # Validate every token and literal boundary, including the final literal's CRLF.
+    expected = b""
+    for criteria in criteria_seen:
+        expected += b"TAG1 UID SEARCH "
+        for i, item in enumerate(criteria):
+            if i:
+                expected += b" "
+            if isinstance(item, bytes):
+                expected += (
+                    b"{"
+                    + str(len(item)).encode()
+                    + (b"+" if literal_plus else b"")
+                    + b"}\r\n"
+                    + item
+                )
+            else:
+                expected += item.encode("ascii")
+        expected += b"\r\n"
+    wire = b"".join(sent)
+    assert wire == expected
+    assert b"(" not in wire and b")" not in wire and b" )" not in wire
+    assert criteria_seen[0][:4] == ["OR", "HEADER", "Message-ID", b"<one@example.com>"]
+
+
+def test_unexpected_exception_warns_class_only_once(setup_backend, caplog):
+    backend, client, _ = setup_backend
+    client.error = RuntimeError("sensitive message", "sensitive argument")
+    with (
+        caplog.at_level(logging.WARNING, logger="icloud_mcp_server.mail"),
+        pytest.raises(CalendarError) as exc,
+    ):
+        backend.list_mailboxes()
+    assert exc.value.code == "MAIL_UNREACHABLE"
+    records = [r for r in caplog.records if r.name == "icloud_mcp_server.mail"]
+    assert len(records) == 1
+    assert records[0].levelno == logging.WARNING
+    assert records[0].getMessage() == "RuntimeError"
+    assert records[0].exc_info is None and records[0].stack_info is None
+    assert "sensitive" not in caplog.text

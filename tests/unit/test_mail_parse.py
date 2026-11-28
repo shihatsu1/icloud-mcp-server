@@ -400,3 +400,231 @@ def test_background_color_does_not_resolve_an_image(style):
     result = html_to_text(f'<p style="{style};color:white">message</p>')
     assert result.text == "message"
     assert result.hidden_check_incomplete and not result.hidden_content_removed
+
+
+@pytest.mark.parametrize(
+    "markup,visible",
+    [
+        ('<p style="display:none!important;display:block">message</p>', False),
+        ('<p style="display:none ! IMPORTANT;display:block">message</p>', False),
+        ('<style>.a{display:none}.b{display:block}</style><p class="b a">message</p>', True),
+        (
+            '<style>.a{display:none!important}.b{display:block}</style><p class="a b">message</p>',
+            False,
+        ),
+        (
+            '<style>.a{display:none!important}</style><p class="a" style="display:block">message</p>',
+            False,
+        ),
+        (
+            '<style>#x{display:none}.a{display:block!important}</style><p id="x" class="a">message</p>',
+            True,
+        ),
+    ],
+)
+def test_css_cascade_priority_and_source_order(markup, visible):
+    result = html_to_text(markup)
+    assert result.text == ("message" if visible else "")
+    assert result.hidden_content_removed == (not visible)
+    assert not result.hidden_check_incomplete
+
+
+@pytest.mark.parametrize("selector", ["p", ".x:hover", "div .x", "[hidden]", "*"])
+@pytest.mark.parametrize(
+    "style", ["display:none", "visibility:hidden", "opacity:0", "font-size:0", "color:transparent"]
+)
+def test_unsupported_hiding_selectors_warn_and_preserve_text(selector, style):
+    result = html_to_text(f'<style>{selector}{{{style}}}</style><p class="x">message</p>')
+    assert result.text == "message" and not result.hidden_content_removed
+    assert result.hidden_check_incomplete
+
+
+def test_unsupported_harmless_selector_does_not_warn():
+    result = html_to_text("<style>p{margin:0}</style><p>message</p>")
+    assert result.text == "message" and not result.hidden_check_incomplete
+
+
+@pytest.mark.parametrize(
+    "style,visible",
+    [
+        ("color:white;background-color:black;background:white", False),
+        ("color:white;background-color:white;background:black", True),
+        ("color:white;background:white;background-color:black", True),
+        ("color:white;background-color:black!important;background:white", True),
+    ],
+)
+def test_background_shorthand_longhand_cascade(style, visible):
+    result = html_to_text(f'<p style="{style}">message</p>')
+    assert result.text == ("message" if visible else "")
+    assert result.hidden_content_removed == (not visible)
+    assert not result.hidden_check_incomplete
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<a href="https://example.com" style="color:white">secret</a>',
+        '<a href="https://example.com"><span style="color:transparent">secret</span></a>',
+        '<div style="color:white"><a href="https://example.com">secret</a></div>',
+        '<a href="https://example.com" style="opacity:0"><img src="image"></a>',
+    ],
+)
+def test_hidden_links_are_excluded(body):
+    result = html_to_text(body)
+    assert result.links == []
+
+
+def test_image_only_and_partly_visible_links():
+    result = html_to_text(
+        '<a href="image"><img src="image"></a><a href="text"><span hidden>secret</span>visible</a>'
+    )
+    assert result.links == [{"url": "image", "text": ""}, {"url": "text", "text": "visible"}]
+
+
+@pytest.mark.parametrize("zero", ["+0", "-0", "0e0", "-0.0e+10", "+0e-2"])
+@pytest.mark.parametrize("prop", ["opacity", "font-size"])
+def test_signed_and_exponent_zero(prop, zero):
+    result = html_to_text(f'<p style="{prop}:{zero}">secret</p>')
+    assert not result.text and result.hidden_content_removed
+    assert not result.hidden_check_incomplete
+
+
+@pytest.mark.parametrize("style", ["opacity:1e-9999", "font-size:1e-9999px"])
+def test_nonzero_underflow_is_not_hidden(style):
+    result = html_to_text(f'<p style="{style}">message</p>')
+    assert result.text == "message" and not result.hidden_content_removed
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "opacity:var(--opacity)",
+        "font-size:calc(1px - 1px)",
+        "display:var(--display)",
+        "color:var(--foreground)",
+    ],
+)
+def test_unresolved_visibility_values_keep_text_and_warn(style):
+    result = html_to_text(f'<p style="{style}">message</p>')
+    assert result.text == "message" and not result.hidden_content_removed
+    assert result.hidden_check_incomplete
+
+
+@pytest.mark.parametrize(
+    "markup,visible",
+    [
+        (
+            '<style>.x{display:none!important}.x{display:block}</style><p class="x">message</p>',
+            False,
+        ),
+        (
+            '<style>.a{display:none}</style><style>.b{display:block}</style><p class="b a">message</p>',
+            True,
+        ),
+        ('<p style="display:none!important;display:block!important">message</p>', True),
+        ('<p style="color:rgba(0,0,0,+0)">message</p>', False),
+    ],
+)
+def test_additional_cascade_and_transparent_zero_cases(markup, visible):
+    result = html_to_text(markup)
+    assert result.text == ("message" if visible else "")
+    assert result.hidden_content_removed == (not visible)
+
+
+@pytest.mark.parametrize("selector", ["p", ".x:hover", "div .x", "[hidden]", "*"])
+@pytest.mark.parametrize(
+    "style",
+    [
+        "color:red",
+        "color:white",
+        "background:white",
+        "background-color:black",
+        "width:0",
+        "height:0",
+        "max-height:0",
+        "left:10px",
+        "left:-99px",
+        "opacity:1",
+        "font-size:12px",
+        "display:block",
+        "visibility:visible",
+        "overflow:hidden;width:100px",
+        "width:calc(100% - 4px)",
+        "height:var(--height)",
+    ],
+)
+def test_ordinary_unsupported_rules_do_not_warn(selector, style):
+    result = html_to_text(f"<style>{selector}{{{style}}}</style><p>message</p>")
+    assert not result.hidden_check_incomplete
+    assert result.incomplete_reasons == frozenset()
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "width:calc(100% - 4px)",
+        "height:var(--height)",
+        "max-height:calc(100vh - 10px)",
+        "background:linear-gradient(red, blue)",
+        "color:rgb(255, 0, 0)",
+        "color:rgba(0, 0, 0, 1)",
+        "color:hsl(0, 50%, 50%)",
+    ],
+)
+def test_harmless_inline_functions_do_not_warn(style):
+    result = html_to_text(f'<p style="{style}">message</p>')
+    assert not result.hidden_check_incomplete
+    assert result.incomplete_reasons == frozenset()
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "left:-100px",
+        "text-indent:-999px",
+        "overflow:hidden;width:0",
+        "overflow-y:hidden;max-height:0",
+        "visibility:collapse",
+    ],
+)
+def test_unsupported_hiding_rules_have_fixed_reason(style):
+    result = html_to_text(f"<style>p{{{style}}}</style><p>message</p>")
+    assert result.hidden_check_incomplete
+    assert result.incomplete_reasons == frozenset({"unsupported_selector"})
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "width:calc(100% - 4px);overflow:hidden",
+        "height:var(--height);overflow-y:hidden",
+        "opacity:var(--opacity)",
+        "left:calc(-100px - 1em)",
+        "color:var(--color)",
+        "overflow:var(--overflow);height:0",
+        "color:rgba(0,0,0,var(--alpha))",
+    ],
+)
+def test_potentially_hiding_functions_have_fixed_reason(style):
+    result = html_to_text(f'<p style="{style}">message</p>')
+    assert result.hidden_check_incomplete
+    assert result.incomplete_reasons == frozenset({"css_function"})
+
+
+@pytest.mark.parametrize(
+    "markup,reason",
+    [
+        ("<style>.x{display:none}" + " " * 33000 + "</style>", "oversize_sheet"),
+        (r"<style>.x{display:n\6f ne}</style>", "escaped_css"),
+        ('<p style="color:white;background:url(image)">message</p>', "unknown_background"),
+        (r'<p style="font-family:\5FAE">message</p>', "oversize_or_escaped_inline"),
+        ('<p style="' + "x" * 5000 + '">message</p>', "oversize_or_escaped_inline"),
+    ],
+)
+def test_html_incomplete_reasons_are_internal_fixed_labels(markup, reason):
+    result = html_to_text(markup)
+    assert result.hidden_check_incomplete
+    assert result.incomplete_reasons == frozenset({reason})
+    msg = EmailMessage()
+    msg.set_content(markup, subtype="html")
+    assert "incomplete_reasons" not in parse_message(msg.as_bytes())

@@ -19,7 +19,7 @@ A local EventKit mode is **not built**: `helper/` is a placeholder and `spike/` 
 
 ## iCloud Mail (in progress, not deployed)
 
-A separate "iCloud Mail" server mode (`--service mail`, `ENABLE_MAIL=true`) built from the same code. **Step 1 is read-only:** `list_mailboxes`, a basic `search_messages` (newest first), `get_message`, `get_attachment_text` (txt, csv, md, json, ics). No drafts, sending, moving or flags yet, and no SMTP code. The read code was checked against the owner's real mailbox with `scripts/smoke_mail.py` (read-only, counts only) on 2026-11-28; the MCP server itself is not deployed or connected to Claude.
+A separate "iCloud Mail" server mode (`--service mail`, `ENABLE_MAIL=true`) built from the same code. **Step 2 is built and read-only:** `list_mailboxes`, filtered `search_messages` (newest first, including UTF-8 and bounded attachment scans), `get_message`, `get_thread`, `inbox_overview`, and `get_attachment_text` (txt, csv, md, json, ics). Step 2 has offline tests; real-iCloud matching and performance remain **UNVERIFIED**. No drafts, sending, moving or flags yet, and no SMTP code. The read code was checked against the owner's real mailbox with `scripts/smoke_mail.py` (read-only, counts only) on 2026-11-28; the MCP server itself is not deployed or connected to Claude.
 
 It needs its own app-specific password (`ICLOUD_MAIL_APP_PASSWORD`, or Keychain service `icloud-mcp-server-mail`), `ICLOUD_MAIL_ADDRESS`, and optionally `ICLOUD_IMAP_USER` and `MAIL_LOG=off`. `scripts/probe_mail.py` is a read-only capability check. Design: [docs/MAIL_DESIGN.md](docs/MAIL_DESIGN.md); tools: [docs/MAIL_TOOLS.md](docs/MAIL_TOOLS.md); risks: [SECURITY.md](SECURITY.md).
 

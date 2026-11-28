@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar
 
 from ..backends.mail_base import MailBackend
@@ -13,6 +13,7 @@ from ..config import MailSettings
 from .errors import CalendarError
 from .mail_models import NOTICE, MailMessage, mail_error, message_ref
 from .mail_parse import headers, parse_parts, part_text
+from .mail_search import oldest, validate_filters
 from .timezones import get_zone, zone_label
 
 log = logging.getLogger("icloud_mcp_server.mail")
@@ -30,7 +31,9 @@ class MailService:
         try:
             result = action()
             if isinstance(result, dict):
-                count = len(result.get("messages") or result.get("mailboxes") or [])
+                count = result.get(
+                    "scanned", len(result.get("messages") or result.get("mailboxes") or [])
+                )
                 size = result.get("size_bytes", 0)
                 bucket = (
                     "large"
@@ -98,25 +101,32 @@ class MailService:
             "answered": "\\Answered" in msg.flags,
             "size_bytes": msg.size,
             "structure_too_large": msg.structure_too_large,
-            "has_attachments": any(p.attachment for p in msg.parts),
+            "has_attachments": None
+            if msg.structure_too_large
+            else any(p.attachment for p in msg.parts),
             "untrusted": {"from": untrusted["from"], "subject": untrusted["subject"]},
         }
 
     def search_messages(
-        self, mailbox: str = "inbox", limit: int = 20, cursor: str | None = None
+        self, mailbox: str = "inbox", limit: int = 20, cursor: str | None = None, **filters: Any
     ) -> dict[str, Any]:
         def action() -> dict[str, Any]:
             if (
                 isinstance(limit, bool)
+                or not isinstance(limit, int)
                 or not 1 <= limit <= 50
-                or (cursor is not None and len(cursor) > 100)
+                or (cursor is not None and (not isinstance(cursor, str) or len(cursor) > 100))
             ):
                 raise mail_error("INVALID_INPUT")
-            messages, more = self.backend.search(mailbox, limit, cursor)
+            validated = validate_filters(filters)
+            messages, more, next_cursor = self.backend.search_page(
+                mailbox, limit, cursor, validated
+            )
             rows = [self._summary(msg) for msg in messages]
             return {
                 "messages": rows,
-                "next_cursor": rows[-1]["message_ref"] if rows and more else None,
+                "next_cursor": next_cursor,
+                "searched_from": validated.since.isoformat() if validated.since else None,
                 "truncated": more,
                 "notice": NOTICE,
             }
@@ -127,6 +137,74 @@ class MailService:
             else "custom"
         )
         return self._run("search_messages", action, role)
+
+    def get_thread(self, message_ref: str, limit: int = 50) -> dict[str, Any]:
+        def action() -> dict[str, Any]:
+            if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
+                raise mail_error("INVALID_INPUT")
+            messages, truncated = self.backend.get_thread(message_ref, limit)
+            return {
+                "messages": [self._summary(m) for m in messages],
+                "may_be_incomplete": True,
+                "truncated": truncated,
+                "notice": NOTICE,
+            }
+
+        return self._run("get_thread", action)
+
+    def inbox_overview(
+        self,
+        mailbox: str = "inbox",
+        since_days: int = 7,
+        max_senders: int = 10,
+        include_subjects: bool = False,
+    ) -> dict[str, Any]:
+        def action() -> dict[str, Any]:
+            if (
+                isinstance(since_days, bool)
+                or not isinstance(since_days, int)
+                or not 1 <= since_days <= 90
+                or isinstance(max_senders, bool)
+                or not isinstance(max_senders, int)
+                or not 1 <= max_senders <= 25
+                or not isinstance(include_subjects, bool)
+            ):
+                raise mail_error("INVALID_INPUT")
+            since = datetime.now(UTC).date() - timedelta(days=since_days)
+            total, messages, truncated = self.backend.overview(mailbox, since)
+            groups: dict[str, dict[str, Any]] = {}
+            for msg in sorted(messages, key=oldest, reverse=True):
+                summary = self._summary(msg)
+                sender = summary["untrusted"]["from"] or {}
+                key = sender.get("address", "").casefold()
+                if key not in groups:
+                    groups[key] = {
+                        "unread": 0,
+                        "latest": summary["received"],
+                        "untrusted": {
+                            "name": sender.get("name", ""),
+                            "address": sender.get("address", ""),
+                        },
+                    }
+                    if include_subjects:
+                        groups[key]["untrusted"]["subjects"] = []
+                group = groups[key]
+                group["unread"] += 1
+                if include_subjects and len(group["untrusted"]["subjects"]) < 3:
+                    group["untrusted"]["subjects"].append(summary["untrusted"]["subject"])
+            # Insertion order already breaks equal counts by newest internal date.
+            senders = sorted(groups.values(), key=lambda g: -g["unread"])[:max_senders]
+            return {
+                "mailbox": mailbox,
+                "unread_total": total,
+                "since_days": since_days,
+                "scanned": len(messages),
+                "truncated": truncated,
+                "senders": senders,
+                "notice": NOTICE,
+            }
+
+        return self._run("inbox_overview", action)
 
     def get_message(self, message_ref: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:

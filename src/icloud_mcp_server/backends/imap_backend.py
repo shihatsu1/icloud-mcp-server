@@ -29,6 +29,7 @@ from ..core.mail_models import (
 )
 from ..core.mail_parse import validate_attachment
 from ..secrets import MailCredentials
+from .mail_queries import MailQueries
 
 T = TypeVar("T")
 ROLE_NAMES = {
@@ -181,7 +182,7 @@ def structure_parts(structure: Any) -> list[MailPart]:
     return result
 
 
-class ImapBackend:
+class ImapBackend(MailQueries):
     def __init__(
         self,
         credentials: MailCredentials,
@@ -240,7 +241,8 @@ class ImapBackend:
                     self._disconnect()
                     if attempt:
                         raise mail_error("MAIL_UNREACHABLE") from None
-                except Exception:  # noqa: BLE001 - never expose third-party exception text
+                except Exception as exc:  # noqa: BLE001 - class name only, never exception text
+                    logging.getLogger("icloud_mcp_server.mail").warning(type(exc).__name__)
                     self._disconnect()
                     raise mail_error("MAIL_UNREACHABLE") from None
         raise mail_error("MAIL_UNREACHABLE")
@@ -288,13 +290,25 @@ class ImapBackend:
         return box, validity, uid
 
     def _metadata(
-        self, client: Any, box: Mailbox, validity: int, uids: list[int]
+        self,
+        client: Any,
+        box: Mailbox,
+        validity: int,
+        uids: list[int],
+        *,
+        headers: bool = False,
+        overview: bool = False,
     ) -> list[MailMessage]:
         if not uids:
             return []
-        data = client.fetch(
-            uids, ["RFC822.SIZE", "BODYSTRUCTURE", "FLAGS", "INTERNALDATE", "ENVELOPE"]
+        items = (
+            ["FLAGS", "INTERNALDATE", "ENVELOPE"]
+            if overview
+            else ["RFC822.SIZE", "BODYSTRUCTURE", "FLAGS", "INTERNALDATE", "ENVELOPE"]
         )
+        if headers:
+            items.append("BODY.PEEK[HEADER]<0.65536>")
+        data = client.fetch(uids, items)
         result = []
         for uid in uids:
             row = data.get(uid)
@@ -302,7 +316,7 @@ class ImapBackend:
                 continue
             too_large = False
             try:
-                parts = structure_parts(row[b"BODYSTRUCTURE"])
+                parts = [] if overview else structure_parts(row[b"BODYSTRUCTURE"])
             except CalendarError as exc:
                 if exc.code != "TOO_LARGE":
                     raise
@@ -312,10 +326,12 @@ class ImapBackend:
                     box,
                     validity,
                     uid,
-                    int(row[b"RFC822.SIZE"]),
+                    int(row.get(b"RFC822.SIZE", 0)),
                     tuple(text(f) for f in row.get(b"FLAGS", ())),
                     row.get(b"INTERNALDATE"),
-                    b"",
+                    row.get(b"BODY[HEADER]<0>", row.get(b"BODY[HEADER]", b""))[:65536]
+                    if headers
+                    else b"",
                     parts,
                     row.get(b"ENVELOPE"),
                     structure_too_large=too_large,
@@ -333,32 +349,6 @@ class ImapBackend:
                     raise mail_error("TOO_LARGE")
                 return value
         raise mail_error("NOT_FOUND")
-
-    def search(
-        self, mailbox: str, limit: int, cursor: str | None
-    ) -> tuple[list[MailMessage], bool]:
-        def operation(client: Any) -> tuple[list[MailMessage], bool]:
-            box = resolve(self._boxes(client), mailbox)
-            validity = self._select(client, box)
-            before = 4294967296
-            if cursor:
-                try:
-                    cbox, cvalidity, before = parse_ref(cursor)
-                except CalendarError:
-                    raise mail_error("INVALID_INPUT") from None
-                if cbox != box.mailbox_id or cvalidity != validity:
-                    raise mail_error("INVALID_INPUT")
-            criteria = ["ALL"] if before == 4294967296 else ["UID", f"1:{before - 1}"]
-            uids = (
-                sorted(
-                    (int(uid) for uid in client.search(criteria) if int(uid) < before), reverse=True
-                )
-                if before > 1
-                else []
-            )
-            return self._metadata(client, box, validity, uids[:limit]), len(uids) > limit
-
-        return self._read(operation)
 
     def get_message(self, message_ref: str) -> MailMessage:
         parse_ref(message_ref)
