@@ -87,7 +87,7 @@ def test_logging_off_and_sanitized_unexpected_errors(service, caplog):
     [
         ({}, "ENABLE_MAIL"),
         ({"ENABLE_MAIL": "true", "ALLOW_MAIL_SEND": "yes"}, "not built yet"),
-        ({"ENABLE_MAIL": "true", "ALLOW_MAIL_WRITES": "1"}, "not built yet"),
+        ({"ENABLE_MAIL": "true", "ALLOW_MAIL_WRITES": "1"}, "dev-no-auth"),
     ],
 )
 def test_mail_startup_refusals(env, phrase):

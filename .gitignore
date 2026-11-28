@@ -34,6 +34,7 @@ spike/tcc_spike
 
 # Real-account test cleanup ledger
 tests/integration/.ledger.jsonl
+tests/integration/.mail_ledger.jsonl
 
 # Local record of the previous Cloud Run revision (rollback target)
 deploy/cloudrun/last-release.txt

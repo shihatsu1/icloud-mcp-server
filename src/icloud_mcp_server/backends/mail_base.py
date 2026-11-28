@@ -1,4 +1,4 @@
-"""Only read operations cross the mail transport boundary."""
+"""Mail transport boundary: reads and explicitly guarded draft operations."""
 
 from __future__ import annotations
 
@@ -11,6 +11,19 @@ from ..core.mail_search import SearchFilters
 
 class MailBackend(Protocol):
     moves_supported: bool
+
+    def read_raw(self, ref: str) -> tuple[bytes, tuple[str, ...]]: ...
+    def sent_before(self, address: str) -> tuple[bool, bool]: ...
+    def append_draft(self, raw: bytes, mailbox_id: str | None = None) -> str | None: ...
+    def find_appended(self, raw: bytes, mailbox_id: str) -> str | None: ...
+    def safe_move(
+        self,
+        ref: str,
+        destination: str,
+        *,
+        expected_hash: str | None = None,
+        expected_flags: list[str] | None = None,
+    ) -> str: ...
 
     def list_mailboxes(self) -> list[Mailbox]: ...
     def search_page(

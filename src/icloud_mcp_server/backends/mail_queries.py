@@ -149,14 +149,16 @@ class MailQueries:
         return self._read(operation)
 
     def get_thread(self, ref: str, limit: int) -> tuple[list[MailMessage], bool]:
-        """At most 22 IMAP commands/attempt (44 with one reconnect retry).
+        """At most 38 IMAP commands/attempt (76 with one reconnect retry).
 
         Connection CAPABILITY+LOGIN+authenticated CAPABILITY 3, LIST 1,
         target EXAMINE+FETCH 2; one pass over at most four folders:
         EXAMINE+SEARCH+two FETCH batches = 16. Empty folders skip SEARCH.
         At most 100 candidates/folder, 50 per FETCH, 20 IDs/message.
         Only bounded thread headers and summary metadata are fetched, no bodies.
-        Subject changes can be missed; the result always reports possible incompleteness.
+        When the subject pass finds only the target and it carries reply headers or \\Answered,
+        one extra pass searches at most three target IDs across three headers per folder.
+        That adds at most 16 commands; results always report possible incompleteness.
         """
         parse_ref(ref)
 
@@ -206,9 +208,11 @@ class MailQueries:
                 if box.total == 0:
                     continue
                 candidates = sorted(
-                    set(self._search_uids(
-                        client, criteria, utf8=len(subject) >= 3 and not subject.isascii()
-                    )),
+                    set(
+                        self._search_uids(
+                            client, criteria, utf8=len(subject) >= 3 and not subject.isascii()
+                        )
+                    ),
                     reverse=True,
                 )
                 truncated |= len(candidates) > 100
@@ -218,7 +222,9 @@ class MailQueries:
                     ):
                         tokens = thread_ids(msg.headers, limit=21)
                         candidates_by_key[(box.name, msg.uid)] = (
-                            msg, set(tokens[:20]), len(tokens) > 20
+                            msg,
+                            set(tokens[:20]),
+                            len(tokens) > 20,
                         )
             # Revisit candidates locally until no further ID links are discovered.
             # This also connects chains fetched in reverse order or across folders.
@@ -232,6 +238,51 @@ class MailQueries:
                         added = True
                 if not added:
                     break
+            if (
+                len(subject) >= 3
+                and len(found) == 1
+                and (
+                    parsed.get("In-Reply-To")
+                    or parsed.get("References")
+                    or "\\Answered" in target[0].flags
+                )
+            ):
+                fallback_ids = thread_ids(target[0].headers, limit=3)
+                terms = [
+                    ["HEADER", header, literal(token.encode("ascii"))]
+                    for token in fallback_ids
+                    for header in ("Message-ID", "References", "In-Reply-To")
+                ]
+                if terms:
+                    flat: list[Any] = ["OR"] * (len(terms) - 1)
+                    for term in terms:
+                        flat.extend(term)
+                    for box in folders:
+                        current = self._select(client, box)
+                        if box.total == 0:
+                            continue
+                        candidates = sorted(set(self._search_uids(client, flat)), reverse=True)
+                        truncated |= len(candidates) > 100
+                        for offset in range(0, min(100, len(candidates)), 50):
+                            for msg in self._metadata(
+                                client, box, current, candidates[offset : offset + 50], headers=True
+                            ):
+                                ids = thread_ids(msg.headers, limit=21)
+                                candidates_by_key[(box.name, msg.uid)] = (
+                                    msg,
+                                    set(ids[:20]),
+                                    len(ids) > 20,
+                                )
+                    while True:
+                        added = False
+                        for key, (msg, ids_set, overflow) in candidates_by_key.items():
+                            if key not in found and linked.intersection(ids_set):
+                                found[key] = msg
+                                linked.update(ids_set)
+                                truncated |= overflow
+                                added = True
+                        if not added:
+                            break
             messages = sorted(found.values(), key=lambda m: (oldest(m), m.mailbox.name, m.uid))
             truncated |= len(messages) > limit
             return messages[:limit], truncated

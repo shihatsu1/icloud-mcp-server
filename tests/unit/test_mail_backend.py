@@ -756,3 +756,35 @@ def test_thread_japanese_subject_utf8_literal(setup_backend):
     backend.get_thread(message_ref(mailbox_id("INBOX"), 17, 1), 50)
     client.search.assert_called_once_with(["SUBJECT", "日本語".encode()], charset="UTF-8")
     assert client.flags == (b"\\Seen",)
+
+
+def test_thread_fallback_command_bound_flat_ids(setup_backend):
+    from icloud_mcp_server.core.mail_models import mailbox_id
+    backend, client, _ = setup_backend
+    commands = []
+    client.list_folders = lambda: (commands.append("LIST") or [((), b"/", name) for name in ("INBOX", "Sent Messages", "Archive", "Custom")])
+    original_select, original_fetch = client.select_folder, client.fetch
+    def select(folder, readonly=False):
+        commands.append("EXAMINE")
+        return original_select(folder, readonly)
+    def search(criteria, charset=None):
+        commands.append("SEARCH")
+        assert all(not isinstance(i, (list, tuple)) for i in criteria)
+        if criteria[0] != "SUBJECT":
+            assert criteria == ["OR", "OR", "HEADER", "Message-ID", b"<root@example.com>", "HEADER", "References", b"<root@example.com>", "HEADER", "In-Reply-To", b"<root@example.com>"]
+        return list(range(1, 152))
+    def fetch(uids, items):
+        commands.append("FETCH")
+        rows = original_fetch(uids, items)
+        for uid, row in rows.items():
+            row[b"ENVELOPE"] = SimpleNamespace(subject=b"private-subject")
+            row[b"FLAGS"] = (b"\\Answered",)
+            header = b"Message-ID: <root@example.com>\r\n\r\n" if uid == 1 else f"Message-ID: <stranger{uid}@example.com>\r\n\r\n".encode()
+            for key in [k for k in row if k.upper().startswith(b"BODY[HEADER")]:
+                row[key] = header
+        return rows
+    client.select_folder, client.search, client.fetch = select, search, fetch
+    messages, truncated = backend.get_thread(message_ref(mailbox_id("Custom"), 17, 1), 50)
+    assert len(messages) == 1 and truncated
+    assert len(commands) + 3 == 38
+    assert commands.count("SEARCH") == 8 and commands.count("FETCH") == 17

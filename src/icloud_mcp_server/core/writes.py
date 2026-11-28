@@ -104,7 +104,8 @@ def _token_key(token: str) -> str:
 
 
 class PendingStore:
-    def __init__(self, clock: Callable[[], float] = time.time):
+    def __init__(self, clock: Callable[[], float] = time.time, *, max_confirms: int = MAX_CONFIRMS):
+        self._max_confirms = max_confirms
         self._clock = clock
         self._lock = threading.Lock()
         self._pending: dict[str, tuple[PendingChange, float]] = {}
@@ -149,9 +150,9 @@ class PendingStore:
                 raise CalendarError("TOKEN_INVALID", "That confirm_token no longer matches its change.")
             while self._confirmed and now - self._confirmed[0] > CONFIRM_WINDOW_SECONDS:
                 self._confirmed.popleft()
-            if len(self._confirmed) >= MAX_CONFIRMS:
+            if len(self._confirmed) >= self._max_confirms:
                 raise CalendarError(
-                    "RATE_LIMITED", f"At most {MAX_CONFIRMS} changes can be confirmed per {CONFIRM_WINDOW_SECONDS // 60} minutes."
+                    "RATE_LIMITED", f"At most {self._max_confirms} changes can be confirmed per {CONFIRM_WINDOW_SECONDS // 60} minutes."
                 )
             self._confirmed.append(now)
             self._used[_token_key(token)] = change.operation_id

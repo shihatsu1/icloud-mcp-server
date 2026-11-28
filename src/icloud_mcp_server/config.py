@@ -46,6 +46,7 @@ class MailSettings:
     mail_from_addresses: tuple[str, ...] = ()
     display_timezones: tuple[str, ...] = DEFAULT_DISPLAY
     mail_log: bool = True
+    allow_mail_writes: bool = False
 
     def __post_init__(self) -> None:
         for name in self.display_timezones:
@@ -58,4 +59,5 @@ class MailSettings:
             mail_from_addresses=_csv(env.get("MAIL_FROM_ADDRESSES")) or _csv(env.get("ICLOUD_MAIL_ADDRESS")),
             display_timezones=_csv(env.get("DISPLAY_TIMEZONES")) or DEFAULT_DISPLAY,
             mail_log=env.get("MAIL_LOG", "").lower() != "off",
+            allow_mail_writes=env.get("ALLOW_MAIL_WRITES", "").lower() in {"1", "true", "yes", "on"},
         )

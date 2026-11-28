@@ -1,6 +1,6 @@
 # iCloud Mail tools (Phase 2)
 
-Status: spec for owner approval. **Nothing is built.** Written 2026-11-28. Design and reasons:
+Status: Phase 3 step 3 implements six read tools and opt-in create/update drafts plus confirm_change. Sending and all other write tools below remain planned. Not deployed; real draft writes UNVERIFIED. Written 2026-11-28. Design and reasons:
 [MAIL_DESIGN.md](MAIL_DESIGN.md). iCloud behaviour marked **UNVERIFIED** there stays unverified here.
 All addresses and mail below are invented.
 
@@ -145,9 +145,9 @@ Only the newest 100 candidates per folder are fetched, in batches of 50: summary
 `BODY.PEEK[HEADER.FIELDS (MESSAGE-ID REFERENCES IN-REPLY-TO)]`, with no message bodies or read-status changes.
 Membership requires an exact `Message-ID`/`References`/`In-Reply-To` link through local transitive closure
 across all fetched candidates; a same-subject stranger is excluded. These headers are sender-controlled.
-Replies whose subjects changed can be missed, as can messages outside the candidate/ID bounds; therefore
+If the subject pass finds only the target and it has In-Reply-To/References or the `\Answered` flag, one extra pass searches each nonempty eligible folder once: a flat HEADER OR search across Message-ID/References/In-Reply-To for at most three target IDs, with the same candidate caps and exact link verification. Changed subjects can still be missed outside these bounds; therefore
 `may_be_incomplete` is always true. `truncated` reports candidate, per-message ID (20), or result caps.
-The command bound is 22 per attempt (44 with one reconnect retry), including connection setup.
+The command bound is 38 per attempt (76 with one reconnect retry), including connection setup.
 
 ### 3.6 `get_attachment_text`
 Input: `message_ref`, `attachment_id`.
@@ -204,6 +204,7 @@ Addresses are plain `user@domain` strings, no display names.
 Input: `message_ref` (a draft), then any of the fields above; unlisted fields are kept.
 Preview: `{"action": "update_draft", "before": {...all fields...}, "after": {...all fields...},
 "changed_fields": ["body_text"], "old_version": "moves to Trash"}`.
+Ignored transport headers are listed in `ignored_headers`; only From, To, Cc, Bcc, Subject, Date, Message-ID, In-Reply-To, References and MIME headers are written. Updates preserve unlisted fields and reply headers, but every version receives a fresh Message-ID. Date and MIME bytes are fixed at preview. A stored value that cannot be retained faithfully is refused.
 When moves are unsupported, `old_version` is `"stays in Drafts"` with the `OLD_DRAFT_STAYS` warning.
 Errors: `UNSUPPORTED_DRAFT` (HTML or parts the server cannot show), `NOT_FOUND`.
 
@@ -354,7 +355,7 @@ name). Top level only. Preview: `{"action": "create_mailbox", "name": "TEST"}`.
 Input: `{"confirm_token"}`. Re-checks the target, applies exactly the previewed change, re-reads it, and
 answers `applied`, `not_applied` or `unknown`. A used token returns the recorded outcome and does nothing.
 On `unknown`, call again with the same token to re-check; never preview the same thing again blindly.
-Limit: 20 confirmations per 10 minutes (separate from send limits).
+Limit: 20 confirmations per 10 minutes (separate from send limits). An identical create preview is refused with `DRAFT_UNKNOWN_PENDING` while an earlier create has an unknown outcome in the memory-only journal. Rechecking an uncertain update never retries cleanup. Cleanup failure after a verified save leaves result `applied`, with the new reference and uncertainty in `detail`.
 
 ## 8b. Per-tool outputs and errors
 
@@ -427,6 +428,7 @@ Format as today: `CODE: message Next step: …`.
 | `SEND_UNKNOWN_PENDING` | Same content has an unknown send | Check Sent and the recipient |
 | `SEND_STORE_UNAVAILABLE` | Durable send record unreachable before submission | Nothing was sent; try later |
 | `SEND_REJECTED` | iCloud refused the whole message | Read the reason |
+| `DRAFT_UNKNOWN_PENDING` | Identical draft create has an unknown outcome | Recheck the earlier token; do not blindly create again |
 | `WRITES_DISABLED`, `SEND_DISABLED` | Feature off | Enable it |
 
 ## 10. Your example, end to end

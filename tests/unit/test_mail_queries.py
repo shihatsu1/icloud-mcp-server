@@ -566,3 +566,23 @@ def test_thread_base_subject(subject, expected):
     from icloud_mcp_server.core.mail_search import base_subject
 
     assert base_subject(subject) == expected
+
+
+def test_changed_subject_only_other_member_fallback():
+    from email.message import EmailMessage
+
+    from icloud_mcp_server.backends.fake_mail import FakeMailBackend
+    from icloud_mcp_server.core.mail_models import mailbox_id, message_ref
+    root = EmailMessage()
+    root["Message-ID"] = "<root@example.com>"
+    root["Subject"] = "Original subject"
+    root.set_content("body")
+    reply = EmailMessage()
+    reply["Message-ID"] = "<reply@example.com>"
+    reply["In-Reply-To"] = "<root@example.com>"
+    reply["Subject"] = "Entirely changed"
+    reply.set_content("body")
+    backend = FakeMailBackend({"INBOX": [root.as_bytes(), reply.as_bytes()]})
+    backend.flags[("INBOX", 1)] = ("\\Answered",)
+    messages, _ = backend.get_thread(message_ref(mailbox_id("INBOX"), 17, 1), 50)
+    assert {m.uid for m in messages} == {1, 2}

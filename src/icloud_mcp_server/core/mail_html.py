@@ -292,8 +292,15 @@ def _unresolved_hiding_function(style: dict[str, str]) -> bool:
 
 def _could_hide(declarations: dict[str, _Declaration]) -> bool:
     style = {key: item.value for key, item in declarations.items()}
+    # Text colour equal to the background hides it: the rule's own solid background, else white.
+    color = _color(style.get("color", ""))
+    painted = style.get("background-color", style.get("background"))
+    background = _background(painted, "#ffffff") if painted is not None else "#ffffff"
     return (
-        _hidden(style) or _transparent(style.get("color", "")) or _unresolved_hiding_function(style)
+        _hidden(style)
+        or _transparent(style.get("color", ""))
+        or bool(color and color == background)
+        or _unresolved_hiding_function(style)
     )
 
 

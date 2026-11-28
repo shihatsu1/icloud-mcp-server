@@ -81,6 +81,12 @@ searches about 2 to 3 s, attachment filter 7 s, **threads 11 s (2 messages) to 4
 to be improved before deployment**. `inbox_overview` ran but had no unread mail to group. Hidden-text check
 incomplete: Inbox 8 of 25 (escaped CSS 6, unsupported selector 2), Sent 0.
 
+**Draft writes verified on real iCloud, 2026-11-28** (`scripts/smoke_drafts.py`, owner-run): `APPENDUID` and
+`COPYUID` are returned; create applied (7.6 s); update applied (**24.5 s, slow**) with the old version gone
+from Drafts and present in Trash; both test drafts cleaned up, Trash +2, nothing left in Drafts. iCloud
+appends one CRLF to an appended message, which the first run reported as `unknown` (safely, nothing retried);
+exactly that difference is now accepted. How a saved draft looks in Mail on other devices is not yet checked.
+
 ## 2. Credential and blast radius
 
 **Use a second, separate app-specific password for mail.**
@@ -206,7 +212,7 @@ by guarantee, so exactly one match with the same content is required or the resu
 | Label | Meaning | In preview |
 |---|---|---|
 | `own` | in `MAIL_FROM_ADDRESSES` | plain |
-| `sent_before` | in the To/Cc of your Sent mail (bounded search) | plain |
+| `sent_before` | in the To/Cc/Bcc of your Sent mail (bounded search) | plain |
 | `from_message` | in the headers of the message being answered or forwarded | flagged: the sender chose it |
 | `new` | none of the above | flagged |
 
@@ -350,3 +356,12 @@ becomes a pointer here.
   [Hide My Email](https://support.apple.com/guide/icloud/use-hide-my-email-in-mail-mmca4d729d79/icloud).
 - Google: [sending mail](https://docs.cloud.google.com/compute/docs/tutorials/sending-mail).
 - Third party: [mcpemails on iCloud capabilities](https://mcpemails.com/connect/icloud).
+
+## Phase 3 step 3 implementation notes (2026-11-28)
+Only create/update plain-text drafts and confirm_change are now built; sending and general mailbox writes remain planned. Draft tokens use a separate memory-only PendingStore (20 confirmations per 10 minutes). Every draft version gets a fresh Message-ID at the From domain and fixed preview Date; sealed bytes are appended unchanged. Identical create previews are refused while the journal holds an unknown create. Restart/eviction loses this protection. Unknown replays read only, including for updates: cleanup is never retried.
+
+Unsupported drafts include multipart/HTML/attachments, Reply-To, Sender and Resent-* headers. Ignored transport headers are listed before rebuilding. Stored fields that cannot be retained faithfully are refused. Sent checks include To/Cc/Bcc, one flat search per recipient, exact envelope verification of the newest 50 candidates. Punycode domains carry UNUSUAL_DOMAIN.
+
+The thread subject pass has one conditional ID fallback when only the target was found and it carries reply headers or Answered: one flat HEADER search per eligible folder over at most three target IDs, across Message-ID/References/In-Reply-To, with existing candidate and exact-link caps. Worst-case bound is 38 commands per attempt (76 with a read retry).
+
+Real-iCloud APPENDUID/COPYUID, draft rendering and safe cleanup remain UNVERIFIED. The owner-run `scripts/smoke_drafts.py` requires ICLOUD_TEST_WRITES=yes, journals each Message-ID before APPEND and only moves this run's versions to Trash. It times an independent Sent check per recipient. No real write test has been run by the coding agent.

@@ -536,7 +536,6 @@ def test_additional_cascade_and_transparent_zero_cases(markup, visible):
     "style",
     [
         "color:red",
-        "color:white",
         "background:white",
         "background-color:black",
         "width:0",
@@ -628,3 +627,21 @@ def test_html_incomplete_reasons_are_internal_fixed_labels(markup, reason):
     msg = EmailMessage()
     msg.set_content(markup, subtype="html")
     assert "incomplete_reasons" not in parse_message(msg.as_bytes())
+
+
+@pytest.mark.parametrize(
+    "style,flagged",
+    [
+        ("p{color:#fff}", True),
+        ("div p{color:white}", True),
+        ("p{color:#000;background:#000}", True),
+        ("p{color:#333}", False),
+        ("p{color:#fff;background:#007aff}", False),
+        ("p{margin:0;width:100%}", False),
+    ],
+)
+def test_unapplied_rule_that_matches_text_to_background_is_reported(style, flagged):
+    result = html_to_text(f"<style>{style}</style><p>SECRET</p>")
+    assert result.text == "SECRET"  # never drop text on a rule that was not applied
+    assert result.hidden_check_incomplete is flagged
+

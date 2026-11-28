@@ -59,10 +59,12 @@ def build(args: argparse.Namespace, env: Mapping[str, str]):
     if is_mail:
         if env.get("ENABLE_MAIL", "").lower() not in {"1", "true", "yes", "on"}:
             raise ValueError("Mail mode requires ENABLE_MAIL=true.")
-        if any(env.get(key, "").lower() in {"1", "true", "yes", "on"} for key in ("ALLOW_MAIL_WRITES", "ALLOW_MAIL_SEND")):
-            raise ValueError("Mail writes and sending are not built yet.")
+        if env.get("ALLOW_MAIL_SEND", "").lower() in {"1", "true", "yes", "on"}:
+            raise ValueError("Mail sending is not built yet.")
+        if MailSettings.from_env(env).allow_mail_writes and args.dev_no_auth:
+            raise ValueError("--dev-no-auth cannot be combined with mail writes.")
         if args.allow_writes:
-            raise ValueError("Mail writes are not built yet.")
+            raise ValueError("Use ALLOW_MAIL_WRITES for mail drafts; --allow-writes is calendar-only.")
     settings = Settings() if is_mail else Settings.from_env(env)
     allow = args.allow_writes or settings.allow_writes
     names = frozenset(n.strip() for n in args.writable_calendars.split(",") if n.strip()) or settings.writable_calendars
@@ -105,7 +107,7 @@ def build(args: argparse.Namespace, env: Mapping[str, str]):
             mail_creds = load_mail_credentials(env)
         except MissingCredentials as exc:
             raise ValueError(str(exc)) from None
-        return build_mail_server(MailService(ImapBackend(mail_creds), MailSettings.from_env(env)), auth=auth, tool_auth=tool_auth)
+        return build_mail_server(MailService(ImapBackend(mail_creds, allow_writes=MailSettings.from_env(env).allow_mail_writes), MailSettings.from_env(env)), auth=auth, tool_auth=tool_auth)
 
     try:
         creds = load_credentials(env)

@@ -1,4 +1,4 @@
-"""Read-only mail records and fixed error messages."""
+"""Mail metadata records and fixed error messages."""
 
 from __future__ import annotations
 
@@ -15,6 +15,17 @@ BODY_CAP = 2 * 1024 * 1024
 ENCODED_ATTACHMENT_CAP = 1536 * 1024
 ATTACHMENT_CAP = 1024 * 1024
 MAIL_NEXT_STEPS = {
+    "WRITES_DISABLED": "Enable ALLOW_MAIL_WRITES on an authenticated server.",
+    "APPEND_REJECTED": "Nothing was saved. Review the input before previewing again.",
+    "FROM_NOT_ALLOWED": "Use an address in MAIL_FROM_ADDRESSES.",
+    "INVALID_ADDRESS": "Use distinct plain ASCII addresses without display names or quotes.",
+    "TOO_MANY_RECIPIENTS": "Reduce the total recipients to ten or fewer.",
+    "UNSUPPORTED_DRAFT": "Edit this draft in Mail.",
+    "MESSAGE_CHANGED": "Read the current draft and preview again.",
+    "MOVE_UNSUPPORTED": "Move the message in Mail.",
+    "SOURCE_IS_TRASH": "Restore the message in Mail.",
+    "OUTCOME_UNKNOWN": "Recheck the same token; never retry the write.",
+    "DRAFT_UNKNOWN_PENDING": "Recheck the earlier token before creating another draft.",
     "CREDENTIALS_REJECTED": "Create a new mail app-specific password and update the mail secret. Wait five minutes before retrying.",
     "TOO_LARGE": "Use Mail to read this content, or request a smaller item.",
     "NOT_FOUND": "Search mail again for a current message_ref.",
@@ -30,6 +41,17 @@ def mail_error(code: str) -> CalendarError:
             "MAILBOX_NOT_FOUND": "The mailbox or role is missing or ambiguous.",
             "NOT_FOUND": "The message or attachment was not found.",
             "TOO_LARGE": "The mail content exceeds a read limit.",
+            "APPEND_REJECTED": "iCloud refused the draft append; nothing was saved.",
+            "WRITES_DISABLED": "Mail writes are disabled.",
+            "FROM_NOT_ALLOWED": "The From address is not allowed.",
+            "INVALID_ADDRESS": "Use distinct plain ASCII addr-spec addresses.",
+            "TOO_MANY_RECIPIENTS": "At most ten recipients are allowed.",
+            "UNSUPPORTED_DRAFT": "The draft cannot be shown faithfully. Use Mail.",
+            "MESSAGE_CHANGED": "The draft changed or disappeared. Preview again.",
+            "MOVE_UNSUPPORTED": "Safe moving is unavailable. Use Mail.",
+            "SOURCE_IS_TRASH": "Nothing may be removed from Trash. Restore in Mail.",
+            "OUTCOME_UNKNOWN": "The mailbox outcome is unknown. Recheck the same token; never retry the write.",
+            "DRAFT_UNKNOWN_PENDING": "An identical draft has an unknown outcome. Recheck its token.",
             "INVALID_INPUT": "Invalid mail input or stale cursor.",
             "UNSUPPORTED_ATTACHMENT": "This attachment cannot be safely returned as text.",
             "ATTACHMENT_UNREADABLE": "The attachment could not be decoded.",

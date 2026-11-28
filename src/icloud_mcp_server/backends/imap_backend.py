@@ -1,4 +1,4 @@
-"""Serialized, UID-only IMAP reads. No mailbox mutating operations exist here."""
+"""Serialized UID-only IMAP reads, with separately guarded draft writes."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ from ..core.mail_models import (
 )
 from ..core.mail_parse import validate_attachment
 from ..secrets import MailCredentials
+from .mail_mutations import ImapDrafts
 from .mail_queries import MailQueries
 
 T = TypeVar("T")
@@ -182,15 +183,19 @@ def structure_parts(structure: Any) -> list[MailPart]:
     return result
 
 
-class ImapBackend(MailQueries):
+class ImapBackend(ImapDrafts, MailQueries):
     def __init__(
         self,
         credentials: MailCredentials,
         *,
+        allow_writes: bool = False,
         client_factory: Callable[..., Any] = IMAPClient,
         clock: Callable[[], float] = time.monotonic,
     ):
         self.credentials = credentials
+        self.allow_writes = allow_writes
+        self.last_appenduid = False
+        self.last_copyuid = False
         self.client_factory = client_factory
         self.clock = clock
         self._lock = threading.Lock()
@@ -336,7 +341,9 @@ class ImapBackend(MailQueries):
                         (
                             v
                             for k, v in row.items()
-                            if k.upper().startswith(b"BODY[HEADER.FIELDS") and isinstance(v, bytes)
+                            if isinstance(k, bytes)
+                            and k.upper().replace(b'"', b"").startswith(b"BODY[HEADER.FIELDS")
+                            and isinstance(v, bytes)
                         ),
                         b"",
                     )[:65536]
@@ -352,7 +359,9 @@ class ImapBackend(MailQueries):
     def _peek(self, client: Any, uid: int, section: str, cap: int) -> bytes:
         row = client.fetch([uid], [f"BODY.PEEK[{section}]<0.{cap}>"]).get(uid, {})
         for key, value in row.items():
-            if key in (f"BODY[{section}]<0>".encode(), f"BODY[{section}]".encode()):
+            if isinstance(key, bytes) and key.upper().replace(b'"', b"").startswith(
+                f"BODY[{section}]".upper().encode()
+            ):
                 if not isinstance(value, bytes):
                     break
                 if len(value) > cap:

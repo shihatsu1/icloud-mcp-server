@@ -11,19 +11,24 @@ from typing import Any, TypeVar
 from ..backends.mail_base import MailBackend
 from ..config import MailSettings
 from .errors import CalendarError
+from .mail_drafts import MailDrafts
 from .mail_models import NOTICE, MailMessage, mail_error, message_ref
 from .mail_parse import headers, parse_parts, part_text
 from .mail_search import oldest, validate_filters
 from .timezones import get_zone, zone_label
+from .writes import PendingStore
 
 log = logging.getLogger("icloud_mcp_server.mail")
 T = TypeVar("T")
 
 
-class MailService:
-    def __init__(self, backend: MailBackend, settings: MailSettings):
+class MailService(MailDrafts):
+    def __init__(
+        self, backend: MailBackend, settings: MailSettings, *, store: PendingStore | None = None
+    ):
         self.backend = backend
         self.settings = settings
+        self._init_drafts(store)
 
     def _run(self, tool: str, action: Callable[[], T], role: str = "custom") -> T:
         started = time.monotonic()

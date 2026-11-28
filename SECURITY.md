@@ -29,10 +29,14 @@ It does not reveal your Apple ID password. Whether it reaches other iCloud data 
 | Mail item | Where |
 |---|---|
 | Mail app-specific password | Secret store as `ICLOUD_MAIL_APP_PASSWORD`; locally Keychain service `icloud-mcp-server-mail`. Never falls back to the calendar password |
-| Mail content | Read live over IMAP (verified TLS); not written to disk |
+| Mail content | Read live over IMAP (verified TLS); pending draft MIME held in memory; confirmed drafts saved to iCloud Drafts. No local content files |
 | Logs | Tool, mailbox role, counts, size bucket, status, time, error code. No addresses, subjects, bodies or attachment names. `MAIL_LOG=off` silences them |
 
-- **Today it is read-only** (no drafts, send, move or flags). Later steps add changes behind preview and confirm; see [docs/MAIL_DESIGN.md](docs/MAIL_DESIGN.md).
+- **Read-only by default.** `ALLOW_MAIL_WRITES=true` enables draft creation/update through preview and confirmation. The transport also rejects writes when disabled. `--dev-no-auth` refuses mail writes; sending remains unavailable.
+- Each draft uses sealed MIME bytes, a fresh Message-ID and a principal-bound, five-minute single-use token. Mail has its own in-memory outcome journal and a 20-per-10-minute confirmation limit. Replays never write; uncertain appends are settled by reads only. State and duplicate protection do not survive a restart or journal eviction.
+- Updates recheck raw content and flags before saving. Only faithful single-part text/plain drafts are accepted. Unknown transport headers are disclosed then removed; Reply-To, Sender, Resent-* and multipart content are refused.
+- Old drafts move to Trash only after a verified save. COPYUID and the destination copy must verify before marking the source Deleted; only UID EXPUNGE of that source is allowed. No CLOSE, plain EXPUNGE or removal from Trash. Cleanup uncertainty is reported without retrying or undoing the saved draft.
+- No send, general move, flag or folder tools exist. Verified on real iCloud 2026-11-28 (owner-run `scripts/smoke_drafts.py`). Every draft update leaves the old version in Trash.
 - **Prompt injection.** Anyone can email you text aimed at the AI. Mail text is labelled `untrusted` and hidden HTML is dropped where recognised. This reduces the risk; it does not remove it, and a misled model may also have other connectors in the same chat.
 - **Data leaves your account.** Anything the model reads is sent to the AI provider (Anthropic).
 - **Revoke:** remove the mail app-specific password at account.apple.com, then `security delete-generic-password -s icloud-mcp-server-mail` on your Mac, and later the mail connector and its OAuth app.

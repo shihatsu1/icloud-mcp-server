@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from email import policy
 from email.parser import BytesParser
+from email.utils import getaddresses
 from typing import Any
 
 from ..core.errors import CalendarError
-from ..core.mail_models import Mailbox, MailMessage, MailPart, mail_error, parse_ref
+from ..core.mail_compose import RAW_DRAFT_CAP
+from ..core.mail_models import Mailbox, MailMessage, MailPart, mail_error, message_ref, parse_ref
 from ..core.mail_parse import raw_headers, raw_parts, validate_attachment
 from .imap_backend import assign_roles
 from .mail_queries import MailQueries
@@ -67,7 +70,18 @@ def matches(
 class FakeMailBackend(MailQueries):
     moves_supported = False
 
-    def __init__(self, mailboxes: dict[str, list[bytes]], *, uidvalidity: int = 17):
+    def __init__(
+        self,
+        mailboxes: dict[str, list[bytes]],
+        *,
+        uidvalidity: int = 17,
+        allow_writes: bool = False,
+    ):
+        self.allow_writes = allow_writes
+        self.moves_supported = True
+        self.fault: str | None = None
+        self.last_appenduid = True
+        self.last_copyuid = True
         self.mailboxes = mailboxes
         self.uidvalidity = uidvalidity
         self.flags: dict[tuple[str, int], tuple[str, ...]] = {}
@@ -79,7 +93,7 @@ class FakeMailBackend(MailQueries):
         boxes = [
             Mailbox(
                 name,
-                total=len(messages),
+                total=sum(bool(raw) for raw in messages),
                 unread=sum(
                     "\\Seen" not in self.flags.get((name, uid), ())
                     for uid in range(1, len(messages) + 1)
@@ -93,6 +107,8 @@ class FakeMailBackend(MailQueries):
     def _message(self, box: Mailbox, uid: int, *, body: bool = False) -> MailMessage:
         try:
             raw = self.mailboxes[box.name][uid - 1]
+            if not raw:
+                raise mail_error("NOT_FOUND")
         except (KeyError, IndexError):
             raise mail_error("NOT_FOUND") from None
         too_large = False
@@ -151,10 +167,12 @@ class FakeMailBackend(MailQueries):
                     raw_headers(self.mailboxes[box.name][uid - 1]),
                 )
                 for uid in uids
-                if 1 <= uid <= len(self.mailboxes[box.name])
+                if 1 <= uid <= len(self.mailboxes[box.name]) and self.mailboxes[box.name][uid - 1]
             ]
         return [
-            self._message(box, uid) for uid in uids if 1 <= uid <= len(self.mailboxes[box.name])
+            self._message(box, uid)
+            for uid in uids
+            if 1 <= uid <= len(self.mailboxes[box.name]) and self.mailboxes[box.name][uid - 1]
         ]
 
     def _search_uids(self, client: Any, criteria: list[Any], *, utf8: bool = False) -> list[int]:
@@ -162,6 +180,8 @@ class FakeMailBackend(MailQueries):
         box = self.selected
         result = []
         for uid, raw in enumerate(self.mailboxes[box.name], 1):
+            if not raw:
+                continue
             parsed = BytesParser(policy=policy.default).parsebytes(raw)
             flags = self.flags.get((box.name, uid), ())
             received = self.received.get((box.name, uid), self.now).date()
@@ -191,3 +211,110 @@ class FakeMailBackend(MailQueries):
                 validate_attachment(part)
                 return part
         raise mail_error("NOT_FOUND")
+
+    def _write_guard(self) -> None:
+        if not self.allow_writes:
+            raise mail_error("WRITES_DISABLED")
+
+    def read_raw(self, ref: str) -> tuple[bytes, tuple[str, ...]]:
+        box, uid = self._open(ref)
+        self._message(box, uid)
+        raw = self.mailboxes[box.name][uid - 1]
+        if len(raw) > RAW_DRAFT_CAP:
+            raise mail_error("TOO_LARGE")
+        return raw, self.flags.get((box.name, uid), ())
+
+    def sent_before(self, address: str) -> tuple[bool, bool]:
+        from .imap_backend import resolve
+
+        if self.fault == "sent_check":
+            raise mail_error("MAIL_UNREACHABLE")
+        box = resolve(self.list_mailboxes(), "sent")
+        candidates = []
+        for raw in reversed(self.mailboxes[box.name]):
+            if address.casefold() in raw.decode("utf-8", errors="replace").casefold():
+                candidates.append(raw)
+        found = any(
+            address.casefold() == addr.casefold()
+            for raw in candidates[:50]
+            for _, addr in getaddresses(
+                [
+                    str(v)
+                    for key in ("To", "Cc", "Bcc")
+                    for v in BytesParser(policy=policy.default).parsebytes(raw).get_all(key, [])
+                ]
+            )
+        )
+        return found, len(candidates) <= 50
+
+    def find_appended(self, raw: bytes, mailbox_id: str) -> str | None:
+        from .imap_backend import resolve
+
+        box = resolve(self.list_mailboxes(), "drafts")
+        mid = BytesParser().parsebytes(raw)["Message-ID"]
+        candidates = [
+            (uid, value)
+            for uid, value in enumerate(self.mailboxes[box.name], 1)
+            if value and BytesParser().parsebytes(value)["Message-ID"] == mid
+        ]
+        if box.mailbox_id != mailbox_id or len(candidates) != 1 or candidates[0][1] != raw:
+            return None
+        return message_ref(box.mailbox_id, self.uidvalidity, candidates[0][0])
+
+    def append_draft(self, raw: bytes, mailbox_id: str | None = None) -> str | None:
+        from .imap_backend import resolve
+
+        self._write_guard()
+        box = resolve(self.list_mailboxes(), "drafts")
+        if mailbox_id is not None and mailbox_id != box.mailbox_id:
+            raise mail_error("MAILBOX_NOT_FOUND")
+        if self.fault == "reject_append":
+            raise mail_error("APPEND_REJECTED")
+        self.mailboxes[box.name].append(raw)
+        uid = len(self.mailboxes[box.name])
+        self.flags[(box.name, uid)] = ("\\Draft", "\\Seen")
+        self.last_appenduid = self.fault != "missing_appenduid"
+        if self.fault == "lost_append":
+            raise mail_error("OUTCOME_UNKNOWN")
+        return self.find_appended(raw, box.mailbox_id)
+
+    def safe_move(
+        self,
+        ref: str,
+        destination: str,
+        *,
+        expected_hash: str | None = None,
+        expected_flags: list[str] | None = None,
+    ) -> str:
+        from .imap_backend import resolve
+
+        self._write_guard()
+        source, uid = self._open(ref)
+        trash = resolve(self.list_mailboxes(), "trash")
+        if source.mailbox_id == trash.mailbox_id:
+            raise mail_error("SOURCE_IS_TRASH")
+        dest = resolve(self.list_mailboxes(), destination)
+        if source.mailbox_id == dest.mailbox_id:
+            raise mail_error("INVALID_INPUT")
+        if not self.moves_supported:
+            raise mail_error("MOVE_UNSUPPORTED")
+        raw, flags = self.read_raw(ref)
+        if (expected_hash and hashlib.sha256(raw).hexdigest() != expected_hash) or (
+            expected_flags is not None and sorted(flags) != expected_flags
+        ):
+            raise mail_error("MESSAGE_CHANGED")
+        if self.fault == "copy":
+            raise mail_error("OUTCOME_UNKNOWN")
+        self.mailboxes[dest.name].append(raw)
+        new_uid = len(self.mailboxes[dest.name])
+        self.flags[(dest.name, new_uid)] = flags
+        self.last_copyuid = self.fault != "missing_copyuid"
+        if self.fault in {"missing_copyuid", "verify_copy", "store"}:
+            raise mail_error("OUTCOME_UNKNOWN")
+        self.flags[(source.name, uid)] = (*flags, "\\Deleted")
+        if self.fault == "expunge":
+            raise mail_error("OUTCOME_UNKNOWN")
+        self.mailboxes[source.name][uid - 1] = b""  # tombstone: IMAP UIDs never renumber
+        if self.fault == "verify_gone":
+            raise mail_error("OUTCOME_UNKNOWN")
+        return message_ref(dest.mailbox_id, self.uidvalidity, new_uid)

@@ -46,13 +46,14 @@ github.com/shihatsu1/icloud-mcp-server. Design: `docs/DESIGN.md`; tool spec: `do
 - Real-iCloud tests only ever touch the calendar named exactly `TEST`: `scripts/create_test_calendar.py` (a write to the real account; ask first), then `ICLOUD_APPLE_ID=<id> ICLOUD_TEST_WRITES=yes uv run pytest -m integration tests/integration -q`.
 - Deferred on purpose: attendees/invites, `respond_to_event`. Mail is a separate service (below). Full matrix: `docs/FEATURES.md`.
 
-## Mail (started 2026-11-28; step 2 built, read-only, not deployed)
+## Mail (started 2026-11-28; step 3 drafts built, not deployed)
 - Spec: `docs/MAIL_DESIGN.md`, `docs/MAIL_TOOLS.md`. Run with `--service mail` and `ENABLE_MAIL=true`; own password (Keychain `icloud-mcp-server-mail`), never the calendar one. Code: `backends/{imap_backend,fake_mail}.py`, `core/mail_*.py`, `mail_server.py`.
 - Phases stop for the owner's approval. Rules: read with `EXAMINE`/`BODY.PEEK` only; all message text under `untrusted`; no plain `EXPUNGE`/`CLOSE`; delete means move to Trash; no recipient is blocked but never-mailed ones are warned and confirmed by address.
 - `scripts/probe_mail.py` and `scripts/smoke_mail.py` are read-only and owner-run (`! ICLOUD_MAIL_ADDRESS=<address> .venv/bin/python scripts/smoke_mail.py`, counts only). Run the smoke check after any read-path change: offline fakes missed real failures.
 - iCloud (probed 2026-11-28): no `MOVE`, has `UIDPLUS`; only Sent and Trash carry role attributes.
 - IMAPClient 4.3: never pass NESTED criteria lists with literals to `search` (it emits a space before `)` and the server rejects it). Build them flat.
 - Mail HTML: when a style cannot be evaluated, keep the text and set `hidden_check_incomplete`; never drop it (that once emptied real bodies).
+- iCloud appends one CRLF to every APPENDed message: compare with `stored_as_sent` (`backends/mail_mutations.py`), never `==`. Applies to the send path too.
 - Known slow: `get_thread` took 11-44 s on a ~2700-message Inbox.
 
 ## Write-path rules (do not regress; tests exist for each)
@@ -69,3 +70,11 @@ github.com/shihatsu1/icloud-mcp-server. Design: `docs/DESIGN.md`; tool spec: `do
 - Each deploy leaves an image, a source zip and a revision. Clean up, keeping the serving revision AND the previous one (that is the rollback; see `last-release.txt`): `gcloud artifacts docker images delete <repo>/icloud-mcp-server@<digest> --delete-tags --quiet`, `gcloud storage rm gs://run-sources-icloud-mcp-512404-us-central1/services/icloud-mcp-server/<old>.zip`, `gcloud run revisions delete <old> --region us-central1 --quiet`. Compare against `gcloud run services describe … --format='value(spec.template.spec.containers[0].image)'` first.
 - Claude Code's Bash tool blocks foreground `sleep` (other agents may not); wait with a bounded `until` loop run in the background.
 - Driving claude.ai in Chrome: typing into the chat box can drop everything after the first word (select all, delete and retype); single waits are capped at 10 s; the reply box is near the bottom centre; a first call after a redeploy can take 45 s. Do not type approvals on the user's behalf without their say-so: a safety-check block in claude.ai is the user's to clear.
+
+## Mail draft writes (Phase 3 step 3, offline verified only)
+- Default: exactly six read tools. `ALLOW_MAIL_WRITES=true` adds only `preview_create_draft`, `preview_update_draft`, `confirm_change`; transport has a separate default-off guard. Refused with `--dev-no-auth`. `ALLOW_MAIL_SEND` still refuses startup.
+- Draft versions use fresh Message-IDs (From domain, no local hostname), fixed preview Date and sealed MIME bytes. Updates preserve unlisted supported fields and reply headers; only faithful single-part text/plain is accepted.
+- Confirm rechecks old raw hash and flags, APPENDs once, verifies by APPENDUID or unique Message-ID plus identical bytes. Unknown replays only read; identical creates are blocked while unknown in the in-memory journal (not durable across restart).
+- Old draft cleanup uses UID MOVE or verified UID COPY/COPYUID, STORE Deleted, UID EXPUNGE of exactly the source UID. Never CLOSE/plain EXPUNGE/remove from Trash. Cleanup failure keeps the saved draft applied and reports uncertainty.
+- Owner-run `scripts/smoke_drafts.py` requires `ICLOUD_TEST_WRITES=yes`; ask before a real run. Ledger `tests/integration/.mail_ledger.jsonl` is ignored and written before each append. It touches only Message-IDs created by its run and moves them to Trash; no permanent deletion except expunging the copied source. Verified on real iCloud 2026-11-28 (owner-run `scripts/smoke_drafts.py`); update takes about 25 s.
+- `get_thread` may add one flat HEADER search per folder over at most three target IDs if the subject pass finds only a target with reply headers or Answered. Bound: 38 commands/attempt, 76 with one read retry.
