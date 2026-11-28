@@ -64,7 +64,11 @@ a relay address asks for the From instead of choosing. Offline fakes missed four
 Found only on real iCloud: nested search criteria rejected; hidden-text filter noisy and emptying bodies; one
 CRLF added to appended messages; SMTP mail accepted then bounced.
 
-**Not verified:** unread overview grouping, text-attachment reading, sending from an alias or custom domain,
+**Read check, 2026-11-29** (newest 25 opened in each): hidden-check-incomplete Inbox 4, Sent 0 (was 16 and 10);
+unread overview grouped 6 unread from 6 senders; body-text search found 3 of 5 sampled words (5 of 5 in earlier
+runs; cause unknown).
+
+**Not verified:** text-attachment reading, sending from an alias or custom domain,
 Hide My Email header shape, a really revoked password, the delivery check of `smoke_send.py` after its last
-fix, the quieter hidden-text warning, the Firestore send ledger, and the mail server deployed or connected to
+fix, the Firestore send ledger, and the mail server deployed or connected to
 claude.ai.
