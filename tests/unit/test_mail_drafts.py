@@ -218,7 +218,7 @@ async def test_enabled_tool_set():
 
     async with Client(build_mail_server(make_service())) as client:
         tools = await client.list_tools()
-        assert len(tools) == 12
+        assert len(tools) == 16
         assert {t.name for t in tools} >= {
             "preview_create_draft",
             "preview_update_draft",

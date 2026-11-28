@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -21,7 +22,7 @@ MAIL_NEXT_STEPS = {
     "INVALID_ADDRESS": "Use distinct plain ASCII addresses without display names or quotes.",
     "TOO_MANY_RECIPIENTS": "Reduce the total recipients to ten or fewer.",
     "UNSUPPORTED_DRAFT": "Edit this draft in Mail.",
-    "MESSAGE_CHANGED": "Read the current draft and preview again.",
+    "MESSAGE_CHANGED": "Read the current message and preview again.",
     "MOVE_UNSUPPORTED": "Move the message in Mail.",
     "SOURCE_IS_TRASH": "Restore the message in Mail.",
     "OUTCOME_UNKNOWN": "Recheck the same token; never retry the write.",
@@ -30,6 +31,19 @@ MAIL_NEXT_STEPS = {
     "TOO_LARGE": "Use Mail to read this content, or request a smaller item.",
     "NOT_FOUND": "Search mail again for a current message_ref.",
 }
+
+
+def persistent_flags(flags: Iterable[str | bytes]) -> tuple[str, ...]:
+    """Read IMAP flags as case-insensitive persistent state, never session Recent.
+
+    Keep standard system spellings for all downstream membership checks; keywords
+    (and extension system flags) use lowercase identity. Order and duplicates do
+    not represent message state. Raw reads and MailMessage share this boundary.
+    """
+    canonical = {f.lower(): f for f in (r"\Seen", r"\Answered", r"\Flagged", r"\Deleted", r"\Draft")}
+    names = {(f.decode("ascii") if isinstance(f, bytes) else f).lower() for f in flags}
+    names.discard(r"\recent")
+    return tuple(sorted(canonical.get(f, f) for f in names))
 
 
 def mail_error(code: str) -> CalendarError:
@@ -47,7 +61,7 @@ def mail_error(code: str) -> CalendarError:
             "INVALID_ADDRESS": "Use distinct plain ASCII addr-spec addresses.",
             "TOO_MANY_RECIPIENTS": "At most ten recipients are allowed.",
             "UNSUPPORTED_DRAFT": "The draft cannot be shown faithfully. Use Mail.",
-            "MESSAGE_CHANGED": "The draft changed or disappeared. Preview again.",
+            "MESSAGE_CHANGED": "The message changed or disappeared. Preview again.",
             "MOVE_UNSUPPORTED": "Safe moving is unavailable. Use Mail.",
             "SOURCE_IS_TRASH": "Nothing may be removed from Trash. Restore in Mail.",
             "OUTCOME_UNKNOWN": "The mailbox outcome is unknown. Recheck the same token; never retry the write.",
@@ -135,6 +149,9 @@ class MailMessage:
     envelope: Any = field(default=None, repr=False)
 
     structure_too_large: bool = False
+
+    def __post_init__(self) -> None:
+        self.flags = persistent_flags(self.flags)
 
 
 def address_key(address: str) -> str:

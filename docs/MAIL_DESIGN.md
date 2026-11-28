@@ -1,6 +1,6 @@
 # iCloud Mail module: design (Phase 1)
 
-Status: approved 2026-11-28. Phase 3 steps 1 to 4 (read, search, drafts, sending) are built on branch `mail-step1`, not deployed. Real SMTP sending is not yet verified. Written 2026-11-28. Supersedes [MAIL.md](MAIL.md)
+Status: approved 2026-11-28. Phase 3 steps 1 to 5 are built on branch `mail-step1`, not deployed; organising and one delivered send were verified on real iCloud on 2026-11-28 (see §2). Written 2026-11-28. Supersedes [MAIL.md](MAIL.md)
 (read and drafts only, 2026-10-21) once approved.
 
 Convention: **UNVERIFIED** = not confirmed against Apple's current documentation or by a test against the
@@ -86,6 +86,13 @@ incomplete: Inbox 8 of 25 (escaped CSS 6, unsupported selector 2), Sent 0.
 from Drafts and present in Trash; both test drafts cleaned up, Trash +2, nothing left in Drafts. iCloud
 appends one CRLF to an appended message, which the first run reported as `unknown` (safely, nothing retried);
 exactly that difference is now accepted. How a saved draft looks in Mail on other devices is not yet checked.
+
+**Organise and send checks, 2026-11-28:** create folder, move, read, flag, archive and Trash all verified (92 s for
+the run: slow). Sending: two messages were accepted and then bounced `550 5.7.1 [CS101]` (also after fixing the
+EHLO name and base64 body); the same text sent from Apple Mail arrived; the third, with a From display name,
+UUID Message-ID and `us-ascii`, **was delivered**. Duplicate attempts were refused each time. The server must set
+`MAIL_FROM_NAME`. The owner confirmed that the delivered message has a copy in Sent, so `MAIL_SENT_COPY=none` (the default)
+is correct; `append` would duplicate it.
 
 ## 2. Credential and blast radius
 
@@ -358,7 +365,7 @@ becomes a pointer here.
 - Third party: [mcpemails on iCloud capabilities](https://mcpemails.com/connect/icloud).
 
 ## Phase 3 step 3 implementation notes (2026-11-28)
-Only create/update plain-text drafts and confirm_change are now built; sending and general mailbox writes remain planned. Draft tokens use a separate memory-only PendingStore (20 confirmations per 10 minutes). Every draft version gets a fresh Message-ID at the From domain and fixed preview Date; sealed bytes are appended unchanged. Identical create previews are refused while the journal holds an unknown create. Restart/eviction loses this protection. Unknown replays read only, including for updates: cleanup is never retried.
+At step 3, only create/update plain-text drafts and confirm_change were built (sending and organising came in steps 4 and 5). Draft tokens use a separate memory-only PendingStore (20 confirmations per 10 minutes). Every draft version gets a fresh Message-ID at the From domain and fixed preview Date; sealed bytes are appended unchanged. Identical create previews are refused while the journal holds an unknown create. Restart/eviction loses this protection. Unknown replays read only, including for updates: cleanup is never retried.
 
 Unsupported drafts include multipart/HTML/attachments, Reply-To, Sender and Resent-* headers. Ignored transport headers are listed before rebuilding. Stored fields that cannot be retained faithfully are refused. Sent checks include To/Cc/Bcc, one flat search per recipient, exact envelope verification of the newest 50 candidates. Punycode domains carry UNUSUAL_DOMAIN.
 
@@ -370,3 +377,9 @@ Real-iCloud APPENDUID/COPYUID, draft rendering and safe cleanup remain UNVERIFIE
 Sending, reply, reply-all and forward are implemented and offline verified, not deployed. Send state is the deliberate durable exception to memory-only confirmation state: MAIL_SEND_STORE=firestore uses one transactional document and the same project/database settings as OAuth; file:<absolute path> uses locks, atomic replace and fsync for local persistent disks. Memory cannot be selected by environment. Send ledger contents are hashes, times and outcomes only; retained 30 days after acceptance or 24 hours for unknown/crashed claims.
 
 MAIL_SENT_COPY=none is the default until the owner-run send test establishes iCloud's automatic Sent behavior. append performs one Seen APPEND after acceptance. The preview states this server's exact configured actions; copy/cleanup failure never resends. Forward drafts carry original In-Reply-To and References for later origin recomputation. Send origin lookup is bounded to newest50 exact-ID candidates per Inbox/Sent/Archive and warns when missing/ambiguous. Extra warning codes and memory/raw caps are listed in MAIL_TOOLS's step4 notes. The owner-only smoke script checks the durable duplicate record when the draft has already moved. Real SMTP, automatic Sent copies, aliases and production Firestore remain UNVERIFIED; this build ran entirely offline.
+
+
+## Phase 3 step 5 implementation differences (2026-11-28)
+Organising is built offline, not deployed; real iCloud organising remains UNVERIFIED.
+Ordinary messages may lack Message-ID and exceed draft limits. Safe move verifies exact size and full capped headers; at <=256 KiB it also compares full bytes. Larger bodies are never downloaded. Existing draft/send cleanup keeps full-byte hashes. Complete headers exceeding 64 KiB are refused. Already Deleted sources are refused before moving.
+Thread approvals seal at most 50 messages in the reference's folder; every snapshot is checked before the first mutation, with full header digest in addition to identity/size/flags. Confirm stops at the first failure with per-item outcomes, never rollback or retry. Organising replays return the record; uncertain folder CREATE settles by listing only. Seen/Flagged are the only editable flags. Top-level names use IMAPClient modified UTF-7 and reject reserved/existing names, separators, wildcards, quotes and Unicode control/format characters. Owner-run `scripts/smoke_organize.py` remains unrun.

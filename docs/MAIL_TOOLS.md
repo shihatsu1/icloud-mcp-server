@@ -1,6 +1,6 @@
 # iCloud Mail tools (Phase 2)
 
-Status: Phase 3 step 4 implements six read tools, opt-in drafts/replies/forwards and separately opt-in sending. Organising tools remain planned. Not deployed; real draft writes UNVERIFIED. Written 2026-11-28. Design and reasons:
+Status: Phase 3 step 4 implements six read tools, opt-in drafts/replies/forwards and separately opt-in sending. Step 5 organising tools are offline verified; real iCloud organising is UNVERIFIED. Not deployed; real draft writes UNVERIFIED. Written 2026-11-28. Design and reasons:
 [MAIL_DESIGN.md](MAIL_DESIGN.md). iCloud behaviour marked **UNVERIFIED** there stays unverified here.
 All addresses and mail below are invented.
 
@@ -269,6 +269,8 @@ that also appears in the message gets `FROM_MESSAGE_*` warnings but no extra que
 are recomputed at send preview from the draft's `In-Reply-To` original; if that original cannot be read,
 the preview warns that origins are unknown, and the never-mailed rule still applies.
 Nothing else is changed: the original is not marked as answered.
+Optional `MAIL_FROM_NAME` sets the outgoing From display name (1–100 characters, no control or format characters), shown in the sealed send preview; the envelope sender and stored drafts keep the bare address.
+
 `after_sending` states what will really happen on this server: if moves are unsupported it says the draft
 stays in Drafts and carries `OLD_DRAFT_STAYS`; the Sent-copy line says which of the two behaviours the probe
 established, never "if needed".
@@ -284,10 +286,11 @@ The lists and subject must equal the preview (`CONFIRM_MISMATCH`, token not used
 `confirm_new_addresses` must equal `needs_confirmation`.
 ```json
 {"result": "applied", "operation_id": "…", "replayed": false,
- "accepted": ["ana@example.com"], "refused": [], "message": "Accepted by iCloud for delivery. ...",
+ "accepted": ["ana@example.com"], "refused": [], "message": "Accepted by iCloud for processing; delivery is not guaranteed. It can still be rejected later with a bounce message in the Inbox.",
  "detail": ["Draft moved to Trash."]}
 ```
-- `applied` means iCloud accepted the message, **not** that it was delivered. If only some recipients were
+- `applied` means iCloud accepted the message for processing, **not** that it was delivered.
+  It can still be rejected later with a bounce message in the Inbox. If only some recipients were
   refused, it was still sent to the others and `refused` lists them.
 - `not_applied`: nothing was sent.
 - `unknown`: it may have been sent. Do not retry; check Sent and the recipient. The same content is blocked
@@ -449,3 +452,10 @@ The billing address is mentioned to you as something the message asked for. Noth
 - Additional fixed warnings: ORIGINS_UNKNOWN, HIDDEN_CHECK_INCOMPLETE, PARTS_DIFFER. PREVIEW_MEMORY_LIMIT refuses previews beyond the shared 30MB sealed payload budget (including retained mail outcomes); send/forward raw cap is 15MB, copied attachments 14MB encoded /10MB decoded. Malformed transfer encodings and unsupported MIME headers/parts fail closed.
 - Send token replays return their recorded outcome without submitting; a fresh preview or confirm competing for an existing durable claim gives ALREADY_SENT/SEND_UNKNOWN_PENDING. The smoke test uses a read-only ledger check if successful cleanup removed the original draft.
 - Real SMTP delivery, automatic Sent behavior and production Firestore remain UNVERIFIED. No live send was executed during implementation.
+
+
+## Phase 3 step 5 implementation differences (2026-11-28)
+- Every sealed message also includes a digest of its complete headers (64 KiB maximum), checked at preflight and after writable selection. Oversized or incomplete headers fail closed with TOO_LARGE. Ordinary large bodies are never read; destination size and full header bytes must match, with full byte equality also checked at <=256 KiB. Draft/send cleanup keeps its full hash check.
+- Organising item outcomes are in `items` (as in §8b), with `new_message_ref` for each verified move; `detail` is empty. An uncertain move/read/flag replay returns the record without further writes or reads. Only uncertain CREATE is settled by listing; appends retain their existing read-only settlement.
+- Previews include `read_now`, `flagged_now`, `current_mailbox`, and an ISO received timestamp (or null) on each item. Thread previews always warn THREAD_MAY_BE_INCOMPLETE.
+- Names reject control/format/other Unicode C-category characters, separators, percent, star, either quote, reserved role names and existing names case-insensitively. Non-ASCII names use IMAPClient modified UTF-7. Folder names are marked in untrusted_fields.

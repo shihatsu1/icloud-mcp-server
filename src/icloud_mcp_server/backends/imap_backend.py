@@ -334,7 +334,7 @@ class ImapBackend(ImapDrafts, MailQueries):
                     validity,
                     uid,
                     int(row.get(b"RFC822.SIZE", 0)),
-                    tuple(text(f) for f in row.get(b"FLAGS", ())),
+                    row.get(b"FLAGS", ()),
                     row.get(b"INTERNALDATE"),
                     # Servers may echo the field list with other casing or quoting.
                     next(

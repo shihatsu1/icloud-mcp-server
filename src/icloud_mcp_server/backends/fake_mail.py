@@ -20,6 +20,7 @@ from ..core.mail_models import (
     mail_error,
     message_ref,
     parse_ref,
+    persistent_flags,
 )
 from ..core.mail_parse import raw_headers, raw_parts, validate_attachment
 from .imap_backend import assign_roles
@@ -103,7 +104,7 @@ class FakeMailBackend(MailQueries):
                 name,
                 total=sum(bool(raw) for raw in messages),
                 unread=sum(
-                    "\\Seen" not in self.flags.get((name, uid), ())
+                    "\\Seen" not in persistent_flags(self.flags.get((name, uid), ()))
                     for uid in range(1, len(messages) + 1)
                 ),
             )
@@ -191,7 +192,7 @@ class FakeMailBackend(MailQueries):
             if not raw:
                 continue
             parsed = BytesParser(policy=policy.default).parsebytes(raw)
-            flags = self.flags.get((box.name, uid), ())
+            flags = persistent_flags(self.flags.get((box.name, uid), ()))
             received = self.received.get((box.name, uid), self.now).date()
 
             if matches(criteria, parsed, flags, received, uid):
@@ -230,7 +231,7 @@ class FakeMailBackend(MailQueries):
         raw = self.mailboxes[box.name][uid - 1]
         if len(raw) > cap:
             raise mail_error("TOO_LARGE")
-        return raw, self.flags.get((box.name, uid), ())
+        return raw, persistent_flags(self.flags.get((box.name, uid), ()))
 
     def get_attachment_bytes(self, message_ref: str, attachment_id: str) -> MailPart:
         box, uid = self._open(message_ref)
@@ -326,22 +327,31 @@ class FakeMailBackend(MailQueries):
         *,
         expected_hash: str | None = None,
         expected_flags: list[str] | None = None,
+        expected_snapshot: dict | None = None,
     ) -> str:
         from .imap_backend import resolve
 
         self._write_guard()
         source, uid = self._open(ref)
-        trash = resolve(self.list_mailboxes(), "trash")
-        if source.mailbox_id == trash.mailbox_id:
+        from ..core.mail_organize import is_trash
+
+        if is_trash(source):
             raise mail_error("SOURCE_IS_TRASH")
         dest = resolve(self.list_mailboxes(), destination)
         if source.mailbox_id == dest.mailbox_id:
             raise mail_error("INVALID_INPUT")
         if not self.moves_supported:
             raise mail_error("MOVE_UNSUPPORTED")
-        raw, flags = self.read_raw(ref, cap=15 * 1024 * 1024)
+        raw, flags = self.read_raw(ref, cap=2**63 - 1)
+        from ..core.mail_organize import snapshot
+
+        if "\\Deleted" in flags or (
+            expected_snapshot is not None
+            and snapshot(self.inspect_message(ref)) != expected_snapshot
+        ):
+            raise mail_error("MESSAGE_CHANGED")
         if (expected_hash and hashlib.sha256(raw).hexdigest() != expected_hash) or (
-            expected_flags is not None and sorted(flags) != expected_flags
+            expected_flags is not None and sorted(flags) != list(persistent_flags(expected_flags))
         ):
             raise mail_error("MESSAGE_CHANGED")
         if self.fault == "copy":
@@ -359,3 +369,55 @@ class FakeMailBackend(MailQueries):
         if self.fault == "verify_gone":
             raise mail_error("OUTCOME_UNKNOWN")
         return message_ref(dest.mailbox_id, self.uidvalidity, new_uid)
+
+    def inspect_message(self, ref: str) -> MailMessage:
+        box, uid = self._open(ref)
+        if not 1 <= uid <= len(self.mailboxes[box.name]) or not self.mailboxes[box.name][uid - 1]:
+            raise mail_error("NOT_FOUND")
+        raw = self.mailboxes[box.name][uid - 1]
+        header = raw_headers(raw)
+        if not header.endswith((b"\r\n\r\n", b"\n\n")):
+            raise mail_error("TOO_LARGE")
+        return MailMessage(
+            box,
+            self.uidvalidity,
+            uid,
+            len(raw),
+            self.flags.get((box.name, uid), ()),
+            self.received.get((box.name, uid), self.now),
+            header,
+        )
+
+    def set_message_flag(
+        self, ref: str, flag: str, value: bool, *, expected_snapshot: dict
+    ) -> None:
+        from ..core.mail_organize import snapshot
+
+        self._write_guard()
+        if flag not in {"\\Seen", "\\Flagged"} or type(value) is not bool:
+            raise mail_error("INVALID_INPUT")
+        msg = self.inspect_message(ref)
+        if snapshot(msg) != expected_snapshot or "\\Deleted" in msg.flags:
+            raise mail_error("MESSAGE_CHANGED")
+        if (flag in msg.flags) == value:
+            return
+        if self.fault == "store":
+            raise mail_error("OUTCOME_UNKNOWN")
+        flags = set(msg.flags)
+        flags.add(flag) if value else flags.discard(flag)
+        self.flags[(msg.mailbox.name, msg.uid)] = tuple(sorted(flags))
+        if self.fault == "verify_flag":
+            raise mail_error("OUTCOME_UNKNOWN")
+
+    def create_mailbox(self, name: str) -> str:
+        from ..core.mail_models import mailbox_id
+        from ..core.mail_organize import validate_mailbox
+
+        self._write_guard()
+        validate_mailbox(name, self.list_mailboxes())
+        if self.fault == "create":
+            raise mail_error("OUTCOME_UNKNOWN")
+        self.mailboxes[name] = []
+        if self.fault == "lost_create":
+            raise mail_error("OUTCOME_UNKNOWN")
+        return mailbox_id(name)

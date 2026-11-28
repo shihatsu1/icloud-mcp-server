@@ -12,6 +12,7 @@ from ..backends.mail_base import MailBackend
 from ..config import MailSettings
 from .errors import CalendarError
 from .mail_models import NOTICE, MailMessage, mail_error, message_ref
+from .mail_organize import MailOrganize
 from .mail_parse import headers, parse_parts, part_text
 from .mail_replies import MailReplies
 from .mail_search import oldest, validate_filters
@@ -24,7 +25,7 @@ log = logging.getLogger("icloud_mcp_server.mail")
 T = TypeVar("T")
 
 
-class MailService(MailSend, MailReplies):
+class MailService(MailOrganize, MailSend, MailReplies):
     def __init__(
         self,
         backend: MailBackend,

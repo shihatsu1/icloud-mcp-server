@@ -10,6 +10,11 @@ from ..core.mail_search import SearchFilters
 
 
 class MailBackend(Protocol):
+    """Message and raw-read flags are canonical persistent_flags, excluding Recent.
+
+    This also applies to owner-run scripts reading through the backend.
+    """
+
     moves_supported: bool
 
     def read_raw(self, ref: str, *, cap: int = 256 * 1024) -> tuple[bytes, tuple[str, ...]]: ...
@@ -26,7 +31,14 @@ class MailBackend(Protocol):
         *,
         expected_hash: str | None = None,
         expected_flags: list[str] | None = None,
+        expected_snapshot: dict | None = None,
     ) -> str: ...
+
+    def inspect_message(self, ref: str) -> MailMessage: ...
+    def set_message_flag(
+        self, ref: str, flag: str, value: bool, *, expected_snapshot: dict
+    ) -> None: ...
+    def create_mailbox(self, name: str) -> str: ...
 
     def list_mailboxes(self) -> list[Mailbox]: ...
     def search_page(

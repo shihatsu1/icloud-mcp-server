@@ -9,6 +9,8 @@ import pytest
 
 from icloud_mcp_server.backends.smtp_backend import SMTPBackend
 
+REAL_SMTP = smtplib.SMTP
+
 PRIVATE = "owner@example.com private-subject private-body private-password"
 
 
@@ -85,7 +87,7 @@ def test_explicit_tls_context_full_login_and_sealed_bytes(setup_smtp, monkeypatc
     monkeypatch.setattr(ssl, "create_default_context", context)
     result = submit(backend)
     assert result.result == "applied"
-    factory.assert_called_once_with("smtp.mail.me.com", 587, timeout=30)
+    factory.assert_called_once_with("smtp.mail.me.com", 587, timeout=30, local_hostname="[127.0.0.1]")
     assert context.call_args.kwargs["cafile"]
     names = [n for n, _ in stub.calls]
     assert names == ["ehlo", "tls", "ehlo", "login", "mail", "rcpt", "data", "close"]
@@ -215,3 +217,17 @@ def test_unexpected_auth_exception_after_data_does_not_release_claim(setup_smtp)
     backend, stub, _ = setup_smtp
     stub.failure = "data", smtplib.SMTPAuthenticationError(250, PRIVATE.encode())
     assert submit(backend).result == "unknown"
+
+
+def test_smtp_constructor_never_looks_up_machine_hostname(monkeypatch):
+    import socket
+
+    lookup = Mock(side_effect=AssertionError("Machine hostname must stay private"))
+    monkeypatch.setattr(socket, "getfqdn", lookup)
+    monkeypatch.setattr(REAL_SMTP, "connect", lambda *a, **k: (220, b"ok"))
+    monkeypatch.setattr(REAL_SMTP, "ehlo", lambda *a, **k: (550, b"stop offline"))
+    factory = Mock(side_effect=REAL_SMTP)
+    backend = SMTPBackend("owner@example.com", "unused", smtp_factory=factory)
+    assert submit(backend).result == "not_applied"
+    lookup.assert_not_called()
+    assert factory.call_args.kwargs["local_hostname"] == "[127.0.0.1]"

@@ -13,7 +13,7 @@ from imapclient.util import to_bytes
 
 from ..core.errors import CalendarError
 from ..core.mail_compose import RAW_DRAFT_CAP
-from ..core.mail_models import address_key, mail_error, message_ref
+from ..core.mail_models import address_key, mail_error, message_ref, persistent_flags
 
 
 def append_once(client: Any, folder: str, raw: bytes, *, sent: bool = False) -> bytes:
@@ -95,13 +95,12 @@ class ImapDrafts:
         if int(row.get(b"RFC822.SIZE", cap + 1)) > cap:
             raise mail_error("TOO_LARGE")
         from .imap_backend import structure_parts
+
         structure_parts(row.get(b"BODYSTRUCTURE", ()))
         raw = self._peek(client, uid, "", cap + 1)
         if len(raw) > cap or len(raw) != int(row[b"RFC822.SIZE"]):
             raise mail_error("TOO_LARGE")
-        return raw, tuple(
-            f.decode() if isinstance(f, bytes) else str(f) for f in row.get(b"FLAGS", ())
-        )
+        return raw, persistent_flags(row.get(b"FLAGS", ()))
 
     def read_raw(self, ref: str, *, cap: int = RAW_DRAFT_CAP) -> tuple[bytes, tuple[str, ...]]:
         return self._read(lambda c: self._raw_read(c, ref, cap=cap))
@@ -234,6 +233,118 @@ class ImapDrafts:
         ref = self._read(operation)
         return self.get_message(ref) if ref else None
 
+    def _inspect(self, client: Any, ref: str, *, opened: bool = False) -> Any:
+        from ..core.mail_models import MailMessage, parse_ref
+        from ..core.mail_organize import HEADER_CAP
+        if opened:
+            box_id, validity, uid = parse_ref(ref)
+            box = next(b for b in self._boxes(client) if b.mailbox_id == box_id)
+        else:
+            box, validity, uid = self._open(client, ref)
+        row = client.fetch([uid], ["RFC822.SIZE", "FLAGS", "INTERNALDATE"]).get(uid)
+        if not row or b"RFC822.SIZE" not in row or b"FLAGS" not in row:
+            raise mail_error("NOT_FOUND")
+        header = self._peek(client, uid, "HEADER", HEADER_CAP + 1)
+        if len(header) > HEADER_CAP or not header.endswith((b"\r\n\r\n", b"\n\n")):
+            raise mail_error("TOO_LARGE")
+        return MailMessage(
+            box,
+            validity,
+            uid,
+            int(row[b"RFC822.SIZE"]),
+            row[b"FLAGS"],
+            row.get(b"INTERNALDATE"),
+            header,
+        )
+
+    def inspect_message(self, ref: str) -> Any:
+        return self._read(lambda c: self._inspect(c, ref))
+
+    def _release(self, client: Any, source: Any) -> None:
+        from .imap_backend import text
+
+        try:
+            if "UNSELECT" in {text(c).upper() for c in client.capabilities()}:
+                client.unselect_folder()
+            else:
+                self._select(client, source)
+        except Exception:  # noqa: BLE001 - shutdown never expunges
+            self._disconnect()
+
+    def set_message_flag(
+        self, ref: str, flag: str, value: bool, *, expected_snapshot: dict
+    ) -> None:
+        from ..core.mail_organize import snapshot
+
+        self._write_guard()
+        if flag not in {"\\Seen", "\\Flagged"} or type(value) is not bool:
+            raise mail_error("INVALID_INPUT")
+        with self._lock:
+            client, source, writable = None, None, False
+            submitted = False
+            try:
+                client = self._connect()
+                msg = self._inspect(client, ref)
+                source = msg.mailbox
+                if snapshot(msg) != expected_snapshot or "\\Deleted" in msg.flags:
+                    raise mail_error("MESSAGE_CHANGED")
+                if (flag in msg.flags) == value:
+                    return
+                writable = True
+                status = client.select_folder(source.name, readonly=False)
+                if (
+                    int(status[b"UIDVALIDITY"]) != msg.uidvalidity
+                    or snapshot(self._inspect(client, ref, opened=True)) != expected_snapshot
+                ):
+                    raise mail_error("MESSAGE_CHANGED")
+                method = client.add_flags if value else client.remove_flags
+                submitted = True
+                method([msg.uid], [flag], silent=True)
+                after = self._inspect(client, ref, opened=True)
+                # Servers may manage their own keywords during STORE. Only the
+                # target system flag may change; Recent was excluded on read.
+                expected = {f for f in msg.flags if f.startswith("\\")}
+                expected.add(flag) if value else expected.discard(flag)
+                if (
+                    {f for f in after.flags if f.startswith("\\")} != expected
+                    or after.size != msg.size
+                    or after.headers != msg.headers
+                ):
+                    raise mail_error("OUTCOME_UNKNOWN")
+            except CalendarError:
+                if submitted:
+                    raise mail_error("OUTCOME_UNKNOWN") from None
+                raise
+            except Exception:  # noqa: BLE001 - STORE is never retried
+                self._disconnect()
+                raise mail_error("OUTCOME_UNKNOWN") from None
+            finally:
+                if writable and client is not None:
+                    self._release(client, source)
+
+    def create_mailbox(self, name: str) -> str:
+        from ..core.mail_models import mailbox_id
+        from ..core.mail_organize import validate_mailbox
+
+        self._write_guard()
+        with self._lock:
+            try:
+                client = self._connect()
+                validate_mailbox(name, self._boxes(client))
+                # IMAPClient normalises/quotes folders and uses modified UTF-7 by default.
+                if not getattr(client, "folder_encode", True):
+                    raise mail_error("INVALID_INPUT")
+                client.create_folder(name)
+                found = [b for b in self._boxes(client) if b.name == name]
+                if len(found) != 1:
+                    raise mail_error("OUTCOME_UNKNOWN")
+                return mailbox_id(name)
+            except CalendarError:
+                raise
+            except Exception:  # noqa: BLE001 - never retry CREATE, even after a lost response
+                self._disconnect()
+                raise mail_error("OUTCOME_UNKNOWN") from None
+
     def safe_move(
         self,
         ref: str,
@@ -241,42 +352,65 @@ class ImapDrafts:
         *,
         expected_hash: str | None = None,
         expected_flags: list[str] | None = None,
+        expected_snapshot: dict | None = None,
     ) -> str:
+        from ..core.mail_organize import is_trash, snapshot
         from .imap_backend import resolve, text
 
         self._write_guard()
         with self._lock:
-            client = None
-            writable = False
+            client, source, writable = None, None, False
+            submitted = False
             try:
                 client = self._connect()
                 source, validity, uid = self._open(client, ref)
-                trash = resolve(self._boxes(client), "trash")
-                if source.mailbox_id == trash.mailbox_id:
+                boxes = self._boxes(client)
+                if is_trash(source):
                     raise mail_error("SOURCE_IS_TRASH")
-                dest = resolve(self._boxes(client), destination)
+                dest = resolve(boxes, destination)
                 if source.mailbox_id == dest.mailbox_id:
                     raise mail_error("INVALID_INPUT")
                 caps = {text(c).upper() for c in client.capabilities()}
                 if not caps & {"MOVE", "UIDPLUS"}:
                     raise mail_error("MOVE_UNSUPPORTED")
-                old, flags = self._raw_read(client, ref, cap=15 * 1024 * 1024)
-                if (expected_hash and hashlib.sha256(old).hexdigest() != expected_hash) or (
-                    expected_flags is not None and sorted(flags) != expected_flags
+                old = self._inspect(client, ref)
+                flags = sorted(old.flags)
+                if (
+                    "\\Deleted" in flags
+                    or expected_snapshot is not None
+                    and snapshot(old) != expected_snapshot
+                    or expected_flags is not None
+                    and flags != list(persistent_flags(expected_flags))
                 ):
                     raise mail_error("MESSAGE_CHANGED")
-                status = client.select_folder(source.name, readonly=False)
+                # Ordinary large messages never fetch bodies. Draft/send cleanup retains full hash.
+                full = expected_hash is not None or old.size <= RAW_DRAFT_CAP
+                cap = 15 * 1024 * 1024 if expected_hash is not None else RAW_DRAFT_CAP
+                raw = None
+                if full:
+                    if old.size > cap:
+                        raise mail_error("TOO_LARGE")
+                    raw = self._peek(client, uid, "", cap + 1)
+                    if (
+                        len(raw) != old.size
+                        or expected_hash
+                        and hashlib.sha256(raw).hexdigest() != expected_hash
+                    ):
+                        raise mail_error("MESSAGE_CHANGED")
+
+                def recheck() -> None:
+                    status = client.select_folder(source.name, readonly=False)
+                    if int(status[b"UIDVALIDITY"]) != validity or snapshot(
+                        self._inspect(client, ref, opened=True)
+                    ) != snapshot(old):
+                        raise mail_error("MESSAGE_CHANGED")
+                    if raw is not None and self._peek(client, uid, "", cap + 1) != raw:
+                        raise mail_error("MESSAGE_CHANGED")
+
                 writable = True
-                if int(status[b"UIDVALIDITY"]) != validity:
-                    raise mail_error("MESSAGE_CHANGED")
-                # Recheck source after writable SELECT; UIDVALIDITY alone is insufficient.
-                row = client.fetch([uid], ["RFC822.SIZE", "FLAGS"]).get(uid, {})
-                current = self._peek(client, uid, "", 15 * 1024 * 1024 + 1)
-                if current != old or sorted(text(f) for f in row.get(b"FLAGS", ())) != sorted(
-                    flags
-                ):
-                    raise mail_error("MESSAGE_CHANGED")
+                recheck()
                 response_code(client, "COPYUID", None)
+                submitted = True
                 answer = (
                     client.move([uid], dest.name)
                     if "MOVE" in caps
@@ -287,27 +421,20 @@ class ImapDrafts:
                 if mapping is None:
                     raise mail_error("OUTCOME_UNKNOWN")
                 dest_ref = message_ref(dest.mailbox_id, *mapping)
-                copied, _ = self._raw_read(
-                    client, dest_ref, cap=15 * 1024 * 1024
-                )  # EXAMINE destination
+                copied = self._inspect(client, dest_ref)  # EXAMINE destination
                 writable = False
-                mid = str(BytesParser().parsebytes(old).get("Message-ID", ""))
-                if (
-                    not mid
-                    or not stored_as_sent(copied, old)
-                    or str(BytesParser().parsebytes(copied).get("Message-ID", "")) != mid
-                ):
+                if copied.size != old.size or copied.headers != old.headers:
                     raise mail_error("OUTCOME_UNKNOWN")
+                if raw is not None:
+                    copied_raw = self._peek(client, mapping[1], "", cap + 1)
+                    if expected_hash is not None:
+                        if not stored_as_sent(copied_raw, raw):
+                            raise mail_error("OUTCOME_UNKNOWN")
+                    elif copied_raw != raw:
+                        raise mail_error("OUTCOME_UNKNOWN")
                 if "MOVE" not in caps:
-                    status = client.select_folder(source.name, readonly=False)
                     writable = True
-                    source_row = client.fetch([uid], ["FLAGS"]).get(uid, {})
-                    if (
-                        int(status[b"UIDVALIDITY"]) != validity
-                        or self._peek(client, uid, "", 15 * 1024 * 1024 + 1) != old
-                        or sorted(text(f) for f in source_row.get(b"FLAGS", ())) != sorted(flags)
-                    ):
-                        raise mail_error("MESSAGE_CHANGED")
+                    recheck()
                     client.add_flags([uid], ["\\Deleted"], silent=True)
                     client.uid_expunge([uid])
                 self._select(client, source)
@@ -316,16 +443,12 @@ class ImapDrafts:
                     raise mail_error("OUTCOME_UNKNOWN")
                 return dest_ref
             except CalendarError:
+                if submitted:
+                    raise mail_error("OUTCOME_UNKNOWN") from None
                 raise
             except Exception:  # noqa: BLE001 - no retry after COPY/STORE/EXPUNGE
                 self._disconnect()
                 raise mail_error("OUTCOME_UNKNOWN") from None
             finally:
                 if writable and client is not None:
-                    try:
-                        if "UNSELECT" in caps and hasattr(client, "unselect_folder"):
-                            client.unselect_folder()
-                        else:
-                            self._select(client, source)
-                    except Exception:  # noqa: BLE001 - shutdown never expunges
-                        self._disconnect()
+                    self._release(client, source)

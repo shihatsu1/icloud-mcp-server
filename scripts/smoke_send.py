@@ -82,46 +82,87 @@ def _observe(backend: Any, mid: str, draft_ref: str) -> tuple[int, int, bool]:
     return backend._read(read)
 
 
-def _poll(observe: Any, mid: str, draft_ref: str, seconds: float) -> tuple[int, int, bool, bool]:
-    """Bound the owner's wait even if a read-only IMAP request is slow.
+def _bounce_found(backend: Any, token: str, mid: str = '') -> bool:
+    """Find this run in bounded returned-message bodies, using EXAMINE/PEEK only."""
+    from datetime import date
+    from email import policy
+    from email.parser import BytesParser
 
-    A daemon worker does only reads. On timeout the process exits without waiting
-    for a stalled read; there are no cleanup writes or reconnect-and-send paths.
-    """
-    results: queue.Queue[tuple[int, int, bool] | None] = queue.Queue()
+    from icloud_mcp_server.backends.imap_backend import resolve
+
+    needles = [value.encode('ascii') for value in (token, mid) if value]
+
+    def read(client: Any) -> bool:
+        boxes = backend._boxes(client)
+        found = False
+        for role in ('inbox', 'junk'):
+            backend._select(client, resolve(boxes, role))  # EXAMINE only
+            matches = client.search([
+                'SUBJECT', 'Undelivered Mail Returned to Sender', 'SINCE', date.today(),
+            ])
+            for uid in sorted(matches, reverse=True)[:10]:
+                raw = backend._peek(client, uid, '', 1024 * 1024)  # BODY.PEEK[]
+                if len(raw) >= 1024 * 1024:
+                    raise RuntimeError('Bounce body check incomplete')
+                if any(needle in raw for needle in needles):
+                    found = True
+                parsed = BytesParser(policy=policy.default).parsebytes(raw)
+                for part in parsed.walk():
+                    decoded = part.get_payload(decode=True)
+                    if isinstance(decoded, bytes) and any(needle in decoded for needle in needles):
+                        found = True
+        return found
+
+    return backend._read(read)
+
+
+def _poll(
+    observe: Any, mid: str, draft_ref: str, seconds: float, *,
+    bounce_observe: Any, token: str, interval: float = 2,
+) -> tuple[int, int, bool, bool, bool, bool]:
+    """Poll delivery and bounces for the whole window, bounded even on a stalled read."""
+    results: queue.Queue[tuple[int, int, bool, bool, bool, bool]] = queue.Queue()
     stop = threading.Event()
+    busy = threading.Event()
+
     def worker() -> None:
-        try:
-            while not stop.is_set():
-                observation = observe(mid, draft_ref)
-                results.put(observation)
-                if observation[0] and observation[1]:
-                    return
-                stop.wait(2)
-        except Exception:  # noqa: BLE001 -- only fixed status leaves the worker.
-            results.put(None)
+        last = (0, 0, False)
+        checked = False
+        bounced = False
+        bounce_complete = True
+        while not stop.is_set():
+            busy.set()
+            try:
+                last = observe(mid, draft_ref)
+                checked = True
+            except Exception:  # noqa: BLE001 -- no protocol text leaves the worker.
+                checked = False
+            try:
+                bounced = bool(bounce_observe(token)) or bounced
+            except Exception:  # noqa: BLE001 -- fail closed, keep polling without resending.
+                bounce_complete = False
+            results.put((*last, checked, bounced, bounce_complete))
+            busy.clear()
+            stop.wait(interval)
+
     thread = threading.Thread(target=worker, daemon=True)
     started = time.monotonic()
     thread.start()
-    last = (0, 0, False)
-    complete = False
+    last = (0, 0, False, False, False, False)
     try:
         while time.monotonic() - started < seconds:
             try:
-                value = results.get(timeout=max(0.001, seconds - (time.monotonic() - started)))
+                last = results.get(timeout=max(0.001, seconds - (time.monotonic() - started)))
             except queue.Empty:
-                break
-            if value is None:
-                return *last, False
-            last, complete = value, True
-            if last[0] and last[1]:
                 break
     finally:
         stop.set()
-    return *last, complete
+    if busy.is_set():
+        return *last[:3], False, last[4], False
+    return last
 
 
-def run(service: Any, primary: str, *, observe: Any = None, wait_seconds: float = 60) -> int:
+def run(service: Any, primary: str, *, observe: Any = None, bounce_observe: Any = None, wait_seconds: float = 60) -> int:
     if os.environ.get('ICLOUD_TEST_SEND') != 'yes':
         print('enabled=False')
         return 0
@@ -130,7 +171,7 @@ def run(service: Any, primary: str, *, observe: Any = None, wait_seconds: float 
 
     transport = PrimaryOnlyTransport(service.smtp, primary)
     service.smtp = transport
-    started = time.monotonic()
+    print(f'from_name_set={service.settings.mail_from_name is not None}')
     try:
         if service.settings.mail_sent_copy != 'none':
             raise CalendarError('INVALID_INPUT', 'The smoke check never appends a Sent copy.')
@@ -141,25 +182,25 @@ def run(service: Any, primary: str, *, observe: Any = None, wait_seconds: float 
         _require_primary(primary, draft_preview['from'], draft_preview['to'], draft_preview['cc'], draft_preview['bcc'])
         saved = service.confirm_change(preview['confirm_token'], PRINCIPAL)
         if saved['result'] != 'applied':
-            print('accepted=False error_code=DRAFT_NOT_SAVED')
+            print('accepted=False draft_not_saved=True')
             if saved['result'] == 'unknown':
                 print('do_not_retry=True')
             return 1
         draft_ref = saved['message_ref']
         preview = service.preview_send_draft(draft_ref, principal=PRINCIPAL)
         fields = preview['preview']
-        _require_primary(primary, fields['from'], fields['to'], fields['cc'], fields['bcc'])
+        _require_primary(primary, fields['from_address'], fields['to'], fields['cc'], fields['bcc'])
         sealed = inspect_token(service.store, preview['confirm_token'], PRINCIPAL, sending=True)
         result = service.confirm_send(preview['confirm_token'], to=fields['to'], cc=fields['cc'],
             bcc=fields['bcc'], subject=fields['subject'], confirm_new_addresses=fields['needs_confirmation'],
             principal=PRINCIPAL)
         accepted = result['result'] == 'applied'
-        print(f'accepted={accepted} duration_ms={int((time.monotonic() - started) * 1000)}')
+        print(f'accepted={accepted}')
         if result['result'] == 'unknown':
             print('do_not_retry=True')
             return 1
         if not accepted:
-            print('error_code=' + result.get('code', 'SEND_REJECTED'))
+            print('send_rejected=True')
             return 1
 
         duplicate = False
@@ -180,17 +221,20 @@ def run(service: Any, primary: str, *, observe: Any = None, wait_seconds: float 
                     print('duplicate_checked_in_ledger=True')
             else:
                 raise
-        print(f'duplicate_refused={duplicate} error_code={"ALREADY_SENT" if duplicate else "CHECK_FAILED"}')
-        inbox, sent_count, left, checked = _poll(
+        print(f'duplicate_refused={duplicate}')
+        inbox, sent_count, left, checked, bounced, bounce_complete = _poll(
             observe or (lambda mid, ref: _observe(service.backend, mid, ref)),
-            sealed.payload['message_id'], draft_ref, min(max(wait_seconds, 0.001), 60))
-        print(f'arrived_in_inbox={bool(inbox)} appeared_in_sent_count={sent_count} draft_left_drafts={left} poll_complete={checked}')
-        print(f'submissions_count={int(transport.called)} duration_ms={int((time.monotonic() - started) * 1000)}')
-        return int(not (duplicate and checked and inbox))
-    except CalendarError as exc:
-        print(f'error_code={exc.code}')
+            sealed.payload['message_id'], draft_ref, min(max(wait_seconds, 0.001), 60),
+            bounce_observe=bounce_observe or (lambda token: _bounce_found(service.backend, token, sealed.payload['message_id'])),
+            token=fields['subject'])
+        print(f'arrived_in_inbox={bool(inbox)} appeared_in_sent={bool(sent_count)} draft_left_drafts={left} poll_complete={checked}')
+        print(f'bounce_found={bounced} bounce_check_complete={bounce_complete}')
+        print(f'submission_attempted={transport.called}')
+        return int(not (duplicate and checked and inbox and bounce_complete and not bounced))
+    except CalendarError:
+        print('check_failed=True')
     except (Exception, KeyboardInterrupt):  # noqa: BLE001 -- never expose protocol or credential text.
-        print('error_code=CHECK_FAILED')
+        print('check_failed=True')
         if transport.called:
             print('do_not_retry=True')
     return 1
@@ -218,19 +262,19 @@ def main() -> int:
         remaining = ledger.check('0' * 64, '0' * 64)
         if not remaining['this_hour'] or not remaining['today']:
             raise CalendarError('RATE_LIMITED', 'The rolling send limit has been reached.')
+        settings = MailSettings(mail_from_addresses=(primary,), mail_log=False,
+            allow_mail_writes=True, allow_mail_send=True, mail_sent_copy='none',
+            mail_send_store='file:' + str(LEDGER), mail_from_name=os.environ.get('MAIL_FROM_NAME'))
         credentials = load_mail_credentials()
         if credentials.address != primary:
             raise CalendarError('PRIMARY_ONLY', 'Primary credential address mismatch.')
-        settings = MailSettings(mail_from_addresses=(primary,), mail_log=False,
-            allow_mail_writes=True, allow_mail_send=True, mail_sent_copy='none',
-            mail_send_store='file:' + str(LEDGER))
         service = MailService(ImapBackend(credentials, allow_writes=True), settings,
             smtp=SMTPBackend(primary, credentials.password), send_ledger=ledger)
         return run(service, primary)
-    except CalendarError as exc:
-        print(f'error_code={exc.code}')
+    except CalendarError:
+        print('check_failed=True')
     except (Exception, KeyboardInterrupt):  # noqa: BLE001 -- fixed code only, no retry.
-        print('error_code=CHECK_FAILED')
+        print('check_failed=True')
     return 1
 
 

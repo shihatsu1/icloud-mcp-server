@@ -44,13 +44,14 @@ github.com/shihatsu1/icloud-mcp-server. Design: `docs/DESIGN.md`; tool spec: `do
 - Real-iCloud tests only ever touch the calendar named exactly `TEST`: `scripts/create_test_calendar.py` (a write to the real account; ask first), then `ICLOUD_APPLE_ID=<id> ICLOUD_TEST_WRITES=yes uv run pytest -m integration tests/integration -q`.
 - Deferred on purpose: attendees/invites, `respond_to_event`. Mail is a separate service (below). Full matrix: `docs/FEATURES.md`.
 
-## Mail (started 2026-11-28; step 4 send/reply/forward built offline, not deployed)
+## Mail (started 2026-11-28; steps 1-5 built and verified on real iCloud, not deployed)
 - Spec: `docs/MAIL_DESIGN.md`, `docs/MAIL_TOOLS.md`. Run with `--service mail` and `ENABLE_MAIL=true`; own password (Keychain `icloud-mcp-server-mail`), never the calendar one. Code: `backends/{imap_backend,fake_mail,smtp_backend}.py`, `core/mail_*.py`, `core/send_ledger.py`, `mail_server.py`.
 - Phases stop for the owner's approval. Rules: read with `EXAMINE`/`BODY.PEEK` only; all message text under `untrusted`; no plain `EXPUNGE`/`CLOSE`; delete means move to Trash; no recipient is blocked but never-mailed ones are warned and confirmed by address.
 - `scripts/probe_mail.py` and `scripts/smoke_mail.py` are read-only and owner-run (`! ICLOUD_MAIL_ADDRESS=<address> .venv/bin/python scripts/smoke_mail.py`, counts only). Run the smoke check after any read-path change: offline fakes missed real failures.
 - iCloud (probed 2026-11-28): no `MOVE`, has `UIDPLUS`; only Sent and Trash carry role attributes.
 - IMAPClient 4.3: never pass NESTED criteria lists with literals to `search` (it emits a space before `)` and the server rejects it). Build them flat.
 - Mail HTML: when a style cannot be evaluated, keep the text and set `hidden_check_incomplete`; never drop it (that once emptied real bodies).
+- iCloud SMTP accepts a message and may bounce it seconds later (`550 5.7.1 [CS101]`), so "applied" is not delivery. Bounced twice with a bare From, long `make_msgid` Message-ID and utf-8 ASCII text; delivered (2026-11-28) with a display name (`MAIL_FROM_NAME`), UUID Message-ID and `us-ascii`. Which of the three mattered is UNVERIFIED: keep all three and set `MAIL_FROM_NAME` wherever sending is enabled.
 - iCloud appends one CRLF to every APPENDed message: compare with `stored_as_sent` (`backends/mail_mutations.py`), never `==`. Applies to the send path too.
 - Known slow: `get_thread` took 11-44 s on a ~2700-message Inbox.
 
@@ -83,4 +84,12 @@ github.com/shihatsu1/icloud-mcp-server. Design: `docs/DESIGN.md`; tool spec: `do
 - SMTP: smtp.mail.me.com:587, explicit certifi verified STARTTLS context before full-address login; inject factory in every test. One DATA call, never reconnect/resend. Pre-DATA and explicit 4xx/5xx DATA rejections are not_applied; ambiguous submission is unknown. Never retry unknown. Server reply text never leaves transport.
 - Send rebuilds allowlisted MIME fields, fresh From-domain Message-ID and fixed Date at preview. Bcc envelope-only. Faithful text/plain or mixed with one plain part and opaque risk-checked attachments, body <=20000, decoded attachments <=10MB, raw <=15MB; pending memory <=30MB. Ignored headers disclosed, Reply-To/Sender/Resent-* refused.
 - MAIL_SENT_COPY defaults none; append adds one Seen Sent copy after acceptance. Verify stored bytes with stored_as_sent. Draft safe_move cleanup failure stays applied with detail, never resubmits. iCloud SMTP/Sent behavior, aliases and production Firestore remain UNVERIFIED.
-- Owner-run scripts/smoke_send.py does nothing without ICLOUD_TEST_SEND=yes. Ask before real use. One primary-only email per run, file ledger tests/integration/.send_ledger.json, no automatic rerun. Unknown prints do_not_retry=True; poll reads only, max60s. General move/flag/mailbox tools remain step5.
+- Owner-run scripts/smoke_send.py does nothing without ICLOUD_TEST_SEND=yes. Ask before real use. One primary-only email per run, file ledger tests/integration/.send_ledger.json, no automatic rerun. Unknown prints do_not_retry=True; poll reads only, max60s. Organising tools are built offline in step 5 (below).
+
+
+## Mail organising (Phase 3 step 5, offline verified only)
+- `ALLOW_MAIL_WRITES` adds `preview_move_message`, `preview_set_read`, `preview_set_flag`, `preview_create_mailbox` through `confirm_change`. Defaults stay six read tools; sending is unchanged.
+- One message or a sealed list of at most 50 same-folder thread messages; preview lists each and warns `THREAD_MAY_BE_INCOMPLETE`. Preflight every UIDVALIDITY/existence/Message-ID/size/flags/header before any mutation. Then stop on first failure, unknown with done/not_done/unknown items; no rollback or retry. Replays return the record.
+- Ordinary safe_move permits large and Message-ID-less messages: COPYUID must map that UID; destination size and complete headers must match, plus exact full bytes at <=256 KiB. Never fetch large bodies. Draft/send cleanup retains its stronger hash. Recheck after writable SELECT, refuse Deleted, STORE Deleted then UID EXPUNGE only that UID. Never remove from Trash, CLOSE or plain EXPUNGE.
+- Seen/Flagged are the only editable flags; verified no-ops do not STORE. Release writable selection with UNSELECT or EXAMINE. CREATE validates top-level names, modified UTF-7 via IMAPClient; never retry, settle unknown by listing. No custom folder names in logs.
+- Owner-run only `scripts/smoke_organize.py` requires `ICLOUD_TEST_WRITES=yes`; ask before a real run. Keeps TEST folder, creates one primary-only draft, records Message-ID in ignored `.mail_ledger.jsonl` before APPEND, verifies that identity and stored_as_sent before every action, then Drafts -> TEST, unread/read, flag/unflag, TEST -> Archive -> Trash. No sends or retries; failure reports possible locations as booleans. Real iCloud organising remains UNVERIFIED.

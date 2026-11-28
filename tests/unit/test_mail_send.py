@@ -76,7 +76,7 @@ def test_bcc_sealed_bytes_replay_and_concurrent_confirm(tmp_path, monkeypatch):
     assert sender == "owner@example.com" and "secret@example.com" in envelope
     assert b"Bcc:" not in raw and b"secret@example.com" not in raw
     msg = BytesParser(policy=policy.default).parsebytes(raw)
-    assert msg.get_content() == p["preview"]["body_text"]
+    assert msg.get_content().removesuffix("\r\n") == p["preview"]["body_text"]
     assert str(msg["Message-ID"]).endswith("@example.com>")
 
 
@@ -374,3 +374,36 @@ def test_send_refuses_filename_risky_after_sanitization(tmp_path, filename):
         service.preview_send_draft(message_ref(mailbox_id('Drafts'), 17, 1))
     assert exc.value.code == 'UNSUPPORTED_ATTACHMENT'
     assert not smtp.calls
+
+
+def test_applied_explains_later_bounce_and_submits_sealed_bytes(tmp_path):
+    from icloud_mcp_server.core.mail_pending import inspect_token
+
+    service, smtp = setup(tmp_path)
+    preview = service.preview_send_draft(draft(service))
+    sealed = inspect_token(service.store, preview["confirm_token"], None, sending=True)
+    result = confirm(service, preview)
+    assert smtp.calls[0][2] == sealed.payload["raw"]
+    assert "processing" in result["message"]
+    assert "bounce" in result["message"] and "Inbox" in result["message"]
+
+
+@pytest.mark.parametrize('name', ['Doe, Jane', '山田 太郎'])
+def test_named_from_preview_is_sealed_and_envelope_stays_bare(tmp_path, name):
+    from dataclasses import replace
+
+    from icloud_mcp_server.core.mail_pending import inspect_token
+
+    service, transport = setup(tmp_path, mail_from_name=name)
+    ref = draft(service)
+    p = service.preview_send_draft(ref)
+    sealed = inspect_token(service.store, p['confirm_token'], None, sending=True)
+    parsed = BytesParser(policy=policy.default).parsebytes(sealed.payload['raw'])
+    assert p['preview']['from'] == str(parsed['From'])
+    assert parsed['From'].addresses[0].display_name == name
+    assert p['preview']['from_address'] == 'owner@example.com'
+    service.settings = replace(service.settings, mail_from_name='Changed after preview')
+    assert confirm(service, p)['result'] == 'applied'
+    sender, _, raw = transport.calls[0]
+    assert sender == 'owner@example.com'
+    assert raw == sealed.payload['raw']

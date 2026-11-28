@@ -68,6 +68,10 @@ async def test_default_and_draft_and_send_tool_sets():
         "preview_reply_all",
         "preview_forward",
         "confirm_change",
+        "preview_move_message",
+        "preview_set_read",
+        "preview_set_flag",
+        "preview_create_mailbox",
     }
     for writes, sends, expected in [
         (False, False, read),

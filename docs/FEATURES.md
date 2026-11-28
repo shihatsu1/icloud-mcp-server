@@ -23,7 +23,7 @@ Reviewed 2026-11-03 on the `hardening-2026-11` branch. "Tested" means automated 
 | Mail: create/update plain-text drafts | Built, not deployed | Opt-in preview/confirm; old versions safely moved to Trash; offline fault tests. Verified on real iCloud 2026-11-28 (owner-run `scripts/smoke_drafts.py`); how the draft looks in other apps is unchecked |
 | Mail: reply, reply-all, forward drafts | Built, offline verified | ALLOW_MAIL_WRITES; explicit sender/Reply-To selection, no answered flag, visible quotes and opt-in opaque attachments |
 | Mail: send draft | Built, offline verified, not deployed | ALLOW_MAIL_SEND requires writes and durable ledger; separate preview/confirm, verified STARTTLS, single submission and durable duplicate/quota protection; real SMTP UNVERIFIED |
-| Mail: general move, flags, folders | Planned | Step 5 remains unbuilt |
+| Mail: general move, flags, folders | Built, offline verified, not deployed | Step 5: sealed same-folder thread list (max 50), all-item preflight, stop on first failure; safe UID moves, Seen/Flagged, top-level CREATE. Owner-only `scripts/smoke_organize.py` unrun; real organising UNVERIFIED |
 | Mail: permanent delete, bulk actions, rules, auto-forward, auto-reply, uploads, HTML sending, PDF text | Not supported | PDF text is deferred; the rest are excluded on purpose |
 | ChatGPT (custom connector) | Out of scope (removed 2026-11-03) | The owner uses ChatGPT's native iCloud plugins separately. Default ChatGPT OAuth callbacks were removed; `EXTRA_REDIRECT_URIS` still exists for explicit additions |
 | Local EventKit mode | Not built | `helper/` is a placeholder; `spike/` only tests macOS permission |

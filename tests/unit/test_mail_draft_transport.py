@@ -83,7 +83,10 @@ class Transport:
             }
             for item in items:
                 if item.startswith("BODY.PEEK"):
-                    row[b'Body[""]<0>'] = raw
+                    if "[HEADER]" in item:
+                        row[b'BODY[HEADER]<0>'] = raw.split(b"\r\n\r\n", 1)[0] + b"\r\n\r\n"
+                    else:
+                        row[b'Body[""]<0>'] = raw
             rows[uid] = row
         return rows
 

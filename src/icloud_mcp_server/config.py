@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -52,8 +53,14 @@ class MailSettings:
     allow_mail_send: bool = False
     mail_sent_copy: str = "none"
     mail_send_store: str = ""
+    mail_from_name: str | None = None
 
     def __post_init__(self) -> None:
+        if self.mail_from_name is not None and (
+            not 1 <= len(self.mail_from_name) <= 100
+            or any(unicodedata.category(c) in {"Cc", "Cf", "Cs"} for c in self.mail_from_name)
+        ):
+            raise ValueError("MAIL_FROM_NAME must be 1..100 characters without controls or format characters.")
         if self.allow_mail_send and not self.allow_mail_writes:
             raise ValueError("ALLOW_MAIL_SEND requires ALLOW_MAIL_WRITES.")
         if self.mail_sent_copy not in {"none", "append"}:
@@ -72,6 +79,7 @@ class MailSettings:
             allow_mail_send=env.get("ALLOW_MAIL_SEND", "").lower() in {"1", "true", "yes", "on"},
             mail_sent_copy=env.get("MAIL_SENT_COPY", "none"),
             mail_send_store=env.get("MAIL_SEND_STORE", ""),
+            mail_from_name=env.get("MAIL_FROM_NAME"),
             allow_mail_writes=env.get("ALLOW_MAIL_WRITES", "").lower()
             in {"1", "true", "yes", "on"},
         )

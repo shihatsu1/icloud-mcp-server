@@ -6,6 +6,8 @@ import hashlib
 import json
 import secrets
 from datetime import UTC, datetime
+from email import policy
+from email.parser import BytesParser
 from typing import Any, Protocol
 
 from .errors import CalendarError
@@ -90,7 +92,12 @@ class MailSend(MailDrafts):
                     }
                 )
             needed = [r["address"] for r in labels if r["label"] not in {"own", "sent_before"}]
-            outgoing, mid = compose_outgoing(fields, attachments, sending=True)
+            outgoing, mid = compose_outgoing(
+                fields, attachments, sending=True, from_name=self.settings.mail_from_name
+            )
+            outgoing_from = str(BytesParser(policy=policy.default).parsebytes(
+                outgoing, headersonly=True
+            )["From"])
             move = self.backend.moves_supported
             trash = self._role("trash") if move else None
             sent = self._role("sent") if self.settings.mail_sent_copy == "append" else None
@@ -109,7 +116,7 @@ class MailSend(MailDrafts):
                 )
             preview = {
                 **fields,
-                "from": fields["from_address"],
+                "from": outgoing_from,
                 "action": "send",
                 "attachments": descriptors,
                 "warnings": warnings,
@@ -169,7 +176,7 @@ class MailSend(MailDrafts):
             "accepted": accepted,
             "refused": refused,
             "detail": detail,
-            "message": "Accepted by iCloud for delivery; delivery is not guaranteed."
+            "message": "Accepted by iCloud for processing; delivery is not guaranteed. It can still be rejected later with a bounce message in the Inbox."
             if outcome == "applied"
             else "It may have been sent. Do not retry; check Mail and the recipient."
             if outcome == "unknown"

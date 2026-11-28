@@ -7,10 +7,12 @@ import binascii
 import hashlib
 import re
 from dataclasses import replace
-from email import policy
+from email import encoders, policy
+from email.headerregistry import Address
 from email.message import Message
 from email.parser import BytesParser
 from typing import Any
+from uuid import uuid4
 
 from .mail_compose import ALLOWED_HEADERS, compose, parse_draft, validate
 from .mail_models import MailPart, mail_error
@@ -51,14 +53,31 @@ def attachment_descriptors(attachments: list[dict[str, Any]]) -> list[dict[str, 
 
 
 def compose_outgoing(
-    fields: dict[str, Any], attachments: list[dict[str, Any]], *, sending: bool = False
+    fields: dict[str, Any], attachments: list[dict[str, Any]], *, sending: bool = False,
+    from_name: str | None = None
 ) -> tuple[bytes, str]:
     raw, mid = compose(fields)
     if not attachments and not sending:
         return raw, mid
     msg = BytesParser(policy=policy.SMTP).parsebytes(raw)
-    if sending and "Bcc" in msg:
-        del msg["Bcc"]
+    if sending:
+        sender = fields["from_address"]
+        if from_name is not None:
+            msg.replace_header("From", Address(display_name=from_name, addr_spec=sender))
+        mid = f"<{str(uuid4()).upper()}@{sender.rsplit('@', 1)[1]}>"
+        msg.replace_header("Message-ID", mid)
+        if "Bcc" in msg:
+            del msg["Bcc"]
+        # Draft storage keeps its proven base64 format. Only sealed SMTP text
+        # uses readable 7bit or wrapped quoted-printable; never negotiate 8BITMIME.
+        body = fields["body_text"].replace("\r\n", "\n").encode("utf-8")
+        del msg["Content-Transfer-Encoding"]
+        msg.set_payload(body)
+        if body.isascii() and all(len(line) <= 998 for line in body.split(b"\n")):
+            msg.set_param("charset", "us-ascii")
+            msg["Content-Transfer-Encoding"] = "7bit"
+        else:
+            encoders.encode_quopri(msg)
     for a in attachments:
         kind = a["type"]
         if not re.fullmatch(r"[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+", kind):

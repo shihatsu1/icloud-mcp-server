@@ -80,7 +80,9 @@ class SMTPBackend:
             context = ssl.create_default_context(cafile=certifi.where())
             context.verify_mode = ssl.CERT_REQUIRED
             context.check_hostname = True
-            client = self.smtp_factory("smtp.mail.me.com", 587, timeout=self.timeout)
+            client = self.smtp_factory(
+                "smtp.mail.me.com", 587, timeout=self.timeout, local_hostname="[127.0.0.1]"
+            )
             client.debuglevel = 0
             code, _ = client.ehlo()
             if not 200 <= code < 300:
