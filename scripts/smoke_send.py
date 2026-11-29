@@ -169,8 +169,8 @@ def run(service: Any, primary: str, *, observe: Any = None, bounce_observe: Any 
     service.smtp = transport
     print(f'from_name_set={service.settings.mail_from_name is not None}')
     try:
-        if service.settings.mail_sent_copy != 'none':
-            raise CalendarError('INVALID_INPUT', 'The smoke check never appends a Sent copy.')
+        if service.settings.mail_sent_copy != 'append':
+            raise CalendarError('INVALID_INPUT', 'The smoke check requires one appended Sent copy.')
         _require_primary(primary, primary, [primary], [], [])
         preview = service.preview_create_draft(to=[primary], from_address=primary,
             subject='icmcp-test ' + secrets.token_hex(12), body_text='icmcp-test send', principal=PRINCIPAL)
@@ -223,10 +223,10 @@ def run(service: Any, primary: str, *, observe: Any = None, bounce_observe: Any 
             sealed.payload['message_id'], draft_ref, min(max(wait_seconds, 0.001), 180),
             bounce_observe=bounce_observe or (lambda token: _bounce_found(service.backend, token, sealed.payload['message_id'])),
             token=fields['subject'])
-        print(f'arrived_in_inbox={bool(inbox)} appeared_in_sent={bool(sent_count)} draft_left_drafts={left} poll_complete={checked}')
+        print(f'arrived_in_inbox={bool(inbox)} appeared_in_sent={bool(sent_count)} exactly_one_sent_copy={sent_count == 1} draft_left_drafts={left} poll_complete={checked}')
         print(f'bounce_found={bounced} bounce_check_complete={bounce_complete}')
         print(f'submission_attempted={transport.called}')
-        return int(not (duplicate and checked and inbox and bounce_complete and not bounced))
+        return int(not (duplicate and checked and inbox and sent_count == 1 and bounce_complete and not bounced))
     except CalendarError:
         print('check_failed=True')
     except (Exception, KeyboardInterrupt):  # noqa: BLE001 -- never expose protocol or credential text.
@@ -259,7 +259,7 @@ def main() -> int:
         if not remaining['this_hour'] or not remaining['today']:
             raise CalendarError('RATE_LIMITED', 'The rolling send limit has been reached.')
         settings = MailSettings(mail_from_addresses=(primary,), mail_log=False,
-            allow_mail_writes=True, allow_mail_send=True, mail_sent_copy='none',
+            allow_mail_writes=True, allow_mail_send=True, mail_sent_copy='append',
             mail_send_store='file:' + str(LEDGER), mail_from_name=os.environ.get('MAIL_FROM_NAME'))
         credentials = load_mail_credentials()
         if credentials.address != primary:

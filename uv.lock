@@ -980,6 +980,7 @@ name = "icloud-mcp-server"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "authlib" },
     { name = "beautifulsoup4" },
     { name = "caldav" },
     { name = "certifi" },
@@ -1004,6 +1005,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "authlib", specifier = ">=1.5" },
     { name = "beautifulsoup4", specifier = ">=4.12" },
     { name = "caldav", specifier = ">=3.5,<4" },
     { name = "certifi", specifier = ">=2026.10.19" },

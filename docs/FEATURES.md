@@ -22,7 +22,7 @@ Reviewed 2026-11-03 on the `hardening-2026-11` branch. "Tested" means automated 
 | Mail: search filters, threads, inbox overview | Live | Checked on real iCloud (2026-11-28/29), including Japanese subjects; body-text search once missed 2 of 5 sample words (cause unknown) |
 | Mail: create/update plain-text drafts, reply, forward | Live (writes on) | Preview then confirm. Create checked through claude.ai; update checked on real iCloud (about 25 s); reply and forward offline only |
 | Mail: reply, reply-all, forward drafts | Built, offline verified | ALLOW_MAIL_WRITES; explicit sender/Reply-To selection, no answered flag, visible quotes and opt-in opaque attachments |
-| Mail: send draft | Built, switched off in the live service | One delivered test send on real iCloud; not yet tried through the deployed service |
+| Mail: send draft | Live verified 2026-11-29 | Sending through the deployed service and claude.ai: delivered, Sent copy, approval box showed to/cc/bcc/subject. iCloud saves no SMTP Sent copy itself; MAIL_SENT_COPY=append is the default, none remains allowed |
 | Mail: move/archive/Trash, read, flag, new folder | Live (writes on) | Verified on real iCloud; a move checked through claude.ai. Nothing is removed from Trash |
 | Mail: permanent delete, bulk actions, rules, auto-forward, auto-reply, uploads, HTML sending, PDF text | Not supported | PDF text is deferred; the rest are excluded on purpose |
 | ChatGPT (custom connector) | Out of scope (removed 2026-11-03) | The owner uses ChatGPT's native iCloud plugins separately. Default ChatGPT OAuth callbacks were removed; `EXTRA_REDIRECT_URIS` still exists for explicit additions |

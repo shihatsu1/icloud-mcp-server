@@ -16,6 +16,7 @@ dependencies = [
     "imapclient>=3",
     "beautifulsoup4>=4.12",
     "certifi>=2026.10.19",
+    "authlib>=1.5",
 ]
 
 [project.scripts]

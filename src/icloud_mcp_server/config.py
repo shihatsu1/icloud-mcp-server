@@ -51,7 +51,7 @@ class MailSettings:
     mail_log: bool = True
     allow_mail_writes: bool = False
     allow_mail_send: bool = False
-    mail_sent_copy: str = "none"
+    mail_sent_copy: str = "append"
     mail_send_store: str = ""
     mail_from_name: str | None = None
 
@@ -77,7 +77,7 @@ class MailSettings:
             display_timezones=_csv(env.get("DISPLAY_TIMEZONES")) or DEFAULT_DISPLAY,
             mail_log=env.get("MAIL_LOG", "").lower() != "off",
             allow_mail_send=env.get("ALLOW_MAIL_SEND", "").lower() in {"1", "true", "yes", "on"},
-            mail_sent_copy=env.get("MAIL_SENT_COPY", "none"),
+            mail_sent_copy=env.get("MAIL_SENT_COPY", "append"),
             mail_send_store=env.get("MAIL_SEND_STORE", ""),
             mail_from_name=env.get("MAIL_FROM_NAME"),
             allow_mail_writes=env.get("ALLOW_MAIL_WRITES", "").lower()

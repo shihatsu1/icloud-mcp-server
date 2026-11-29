@@ -98,7 +98,7 @@ def test_mail_bootstrap_is_read_only_and_delimiter_preserves_values(bootstrap):
         "SERVICE": "mail", "ENABLE_MAIL": "true", "ICLOUD_MAIL_ADDRESS": APPLE_ID,
         "MAIL_FROM_NAME": "Jed M., Jr.", "MAIL_FROM_ADDRESSES": APPLE_ID,
         "ALLOW_MAIL_WRITES": "false", "ALLOW_MAIL_SEND": "false", "MAIL_SEND_STORE": "firestore",
-        "MAIL_SENT_COPY": "none", "STATE_BACKEND": "firestore", "STATE_NAMESPACE": "mail",
+        "MAIL_SENT_COPY": "append", "STATE_BACKEND": "firestore", "STATE_NAMESPACE": "mail",
         "GOOGLE_CLOUD_PROJECT": "my-project", "GITHUB_CLIENT_ID": GITHUB_ID,
         "ALLOWED_GITHUB_USER_ID": OWNER_ID, "DISPLAY_TIMEZONES": "Asia/Tokyo,Asia/Manila",
     }.items()

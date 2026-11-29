@@ -49,12 +49,13 @@ def test_one_send_and_durable_duplicate_refusal(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv('ICLOUD_MAIL_ADDRESS', 'owner@example.com')
     mail, calls = service(tmp_path)
     smoke = script()
-    assert smoke.run(mail, 'owner@example.com', observe=lambda *_: (1, 0, True), bounce_observe=lambda *_: False, wait_seconds=0.01) == 0
+    assert smoke.run(mail, 'owner@example.com', observe=lambda *_: (1, 1, True), bounce_observe=lambda *_: False, wait_seconds=0.01) == 0
     assert len(calls) == 1
     assert calls[0][0] == 'owner@example.com' and calls[0][1] == ['owner@example.com']
     output = capsys.readouterr().out
     assert 'duplicate_refused=True' in output
-    assert 'appeared_in_sent=False' in output
+    assert 'exactly_one_sent_copy=True' in output
+    assert len(mail.backend.mailboxes['Sent']) == 1
     assert 'owner@example.com' not in output and 'icmcp-test' not in output
 
 

@@ -47,7 +47,8 @@ Run locally on macOS with Python 3.11, 3.12 (the project venv) and 3.13: full of
 
 **Deployed service, 2026-11-29** (through claude.ai): folders and newest messages listed with an unread message
 left unread; a draft previewed, confirmed and seen in Mail; a move to `TEST` previewed, confirmed and verified.
-Not yet: sending, reply, forward, read/flag and new folder through the deployed service.
+Sending verified through the deployed service and claude.ai on 2026-11-29: delivered, exactly one Sent copy with `MAIL_SENT_COPY=append`, and the approval box showed to/cc/bcc/subject. iCloud does not save SMTP-sent mail to Sent itself; append is now the default, and none remains allowed. **Needs approval** did not reliably prompt (one send ran without one); set both confirm tools to **Always ask** or use **Manual mode**. The server cannot enforce or check that setting.
+Not yet: reply, forward, read/flag and new folder through the deployed service.
 **Offline** (`uv run pytest`): fake mailbox, recording IMAP/SMTP transports and, in
 `tests/unit/test_mail_phase4.py`, the MCP tools as a client sees them: instructions inside subject, body, hidden
 HTML, comments and attachments stay under `untrusted` and cause no change or send; approvals cannot be used for
@@ -74,5 +75,4 @@ runs; cause unknown).
 
 **Not verified:** text-attachment reading, sending from an alias or custom domain,
 Hide My Email header shape, a really revoked password, the delivery check of `smoke_send.py` after its last
-fix, the Firestore send ledger, and the mail server deployed or connected to
-claude.ai.
+fix. Aliases and custom domains remain UNVERIFIED.
