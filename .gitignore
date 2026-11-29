@@ -39,4 +39,4 @@ tests/integration/.send_ledger.json
 tests/integration/.send_ledger.json.lock
 
 # Local record of the previous Cloud Run revision (rollback target)
-deploy/cloudrun/last-release.txt
+deploy/cloudrun/last-release*.txt

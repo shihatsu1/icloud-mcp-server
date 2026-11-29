@@ -98,3 +98,41 @@ async def test_default_and_draft_and_send_tool_sets():
                     "confirm_new_addresses",
                     "confirm_token",
                 } <= set(actual["confirm_send"].input_schema["required"])
+
+
+@pytest.mark.parametrize("namespace", ["", "   "])
+@pytest.mark.parametrize("argv", [[], ["--dev-no-auth"]])
+def test_mail_firestore_requires_namespace_before_credentials(namespace, argv, monkeypatch):
+    monkeypatch.setattr(
+        "icloud_mcp_server.__main__.load_mail_credentials",
+        lambda *a: pytest.fail("credentials loaded"),
+    )
+    env = {"SERVICE": "mail", "ENABLE_MAIL": "true", "STATE_BACKEND": "firestore", "STATE_NAMESPACE": namespace}
+    with pytest.raises(ValueError, match="STATE_NAMESPACE"):
+        build(_parser(env).parse_args(argv), env)
+
+
+async def test_read_only_mail_bootstrap_startup_with_firestore_namespace(monkeypatch):
+    from key_value.aio.stores.memory import MemoryStore
+
+    from icloud_mcp_server.state import build_client_storage
+    from tests.auth.test_settings_and_cli import GOOD
+
+    env = {
+        **GOOD, "SERVICE": "mail", "ENABLE_MAIL": "true", "STATE_BACKEND": "firestore",
+        "STATE_NAMESPACE": "mail", "ICLOUD_MAIL_ADDRESS": "me@example.com",
+        "ICLOUD_MAIL_APP_PASSWORD": "synthetic", "ALLOW_MAIL_WRITES": "false",
+        "ALLOW_MAIL_SEND": "false", "MAIL_SEND_STORE": "firestore", "MAIL_SENT_COPY": "none",
+        "MAIL_FROM_NAME": "Jed M., Jr.",
+    }
+    monkeypatch.setattr(
+        "icloud_mcp_server.__main__.build_client_storage",
+        lambda env, key: build_client_storage(env, key, lambda _: MemoryStore()),
+    )
+    monkeypatch.setattr("icloud_mcp_server.backends.imap_backend.ImapBackend", lambda *a, **kw: FakeMailBackend({}))
+    monkeypatch.setattr("icloud_mcp_server.core.send_ledger.ledger_from_env", lambda *a: pytest.fail("ledger opened"))
+    monkeypatch.setattr("icloud_mcp_server.__main__.owner_check", lambda owner: lambda ctx: True)
+    async with Client(build(_parser(env).parse_args([]), env)) as client:
+        assert {t.name for t in await client.list_tools()} == {
+            "list_mailboxes", "inbox_overview", "search_messages", "get_message", "get_thread", "get_attachment_text",
+        }

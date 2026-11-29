@@ -64,6 +64,11 @@ def build(args: argparse.Namespace, env: Mapping[str, str]):
     if args.service not in {"calendar", "mail"}:
         raise ValueError("SERVICE must be calendar or mail.")
     if is_mail:
+        if (
+            env.get("STATE_BACKEND", "file").strip().lower() == "firestore"
+            and not env.get("STATE_NAMESPACE", "").strip()
+        ):
+            raise ValueError("Mail with STATE_BACKEND=firestore requires a nonempty STATE_NAMESPACE.")
         if env.get("ENABLE_MAIL", "").lower() not in {"1", "true", "yes", "on"}:
             raise ValueError("Mail mode requires ENABLE_MAIL=true.")
         mail_settings = MailSettings.from_env(env)

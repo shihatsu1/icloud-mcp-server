@@ -29,34 +29,40 @@ def _hash_key(key: str) -> str:
 
 
 class HashedKeys(BaseWrapper):
-    """Store every key as its SHA-256 hex digest.
+    """Hash every key; prefix nonempty namespaces to isolate services.
 
     Claude's client ID is a URL (https://claude.ai/oauth/...). Firestore treats each "/" in a
     document name as a path separator and rejects it, so URL keys cannot be used as they are. A hex
     digest is safe for any backend and reveals nothing about the key.
     """
 
-    def __init__(self, key_value: Any) -> None:
+    def __init__(self, key_value: Any, namespace: str = "") -> None:
         self.key_value = key_value
+        # A non-hex prefix makes these document IDs disjoint from ALL legacy 64-hex IDs,
+        # in every collection (including FirestoreStore's default collection and batch paths).
+        self._prefix = f"ns-{_hash_key(namespace)}-" if namespace else ""
+
+    def _key(self, key: str) -> str:
+        return self._prefix + _hash_key(key)
 
     async def get(self, key: str, *, collection: str | None = None) -> dict[str, Any] | None:
-        return await super().get(_hash_key(key), collection=collection)
+        return await super().get(self._key(key), collection=collection)
 
     async def get_many(self, keys: Sequence[str], *, collection: str | None = None) -> list[dict[str, Any] | None]:
-        return await super().get_many([_hash_key(k) for k in keys], collection=collection)
+        return await super().get_many([self._key(k) for k in keys], collection=collection)
 
     async def ttl(self, key: str, *, collection: str | None = None) -> tuple[dict[str, Any] | None, float | None]:
-        return await super().ttl(_hash_key(key), collection=collection)
+        return await super().ttl(self._key(key), collection=collection)
 
     async def ttl_many(
         self, keys: Sequence[str], *, collection: str | None = None
     ) -> list[tuple[dict[str, Any] | None, float | None]]:
-        return await super().ttl_many([_hash_key(k) for k in keys], collection=collection)
+        return await super().ttl_many([self._key(k) for k in keys], collection=collection)
 
     async def put(
         self, key: str, value: Mapping[str, Any], *, collection: str | None = None, ttl: SupportsFloat | None = None
     ) -> None:
-        return await super().put(_hash_key(key), value, collection=collection, ttl=ttl)
+        return await super().put(self._key(key), value, collection=collection, ttl=ttl)
 
     async def put_many(
         self,
@@ -66,13 +72,13 @@ class HashedKeys(BaseWrapper):
         collection: str | None = None,
         ttl: SupportsFloat | None = None,
     ) -> None:
-        return await super().put_many([_hash_key(k) for k in keys], values, collection=collection, ttl=ttl)
+        return await super().put_many([self._key(k) for k in keys], values, collection=collection, ttl=ttl)
 
     async def delete(self, key: str, *, collection: str | None = None) -> bool:
-        return await super().delete(_hash_key(key), collection=collection)
+        return await super().delete(self._key(key), collection=collection)
 
     async def delete_many(self, keys: Sequence[str], *, collection: str | None = None) -> int:
-        return await super().delete_many([_hash_key(k) for k in keys], collection=collection)
+        return await super().delete_many([self._key(k) for k in keys], collection=collection)
 
 
 def _firestore_store(env: Mapping[str, str]) -> Any:
@@ -100,7 +106,7 @@ def build_client_storage(
 
     from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
 
-    store = HashedKeys((store_factory or _firestore_store)(env))
+    store = HashedKeys((store_factory or _firestore_store)(env), env.get("STATE_NAMESPACE", ""))
     return FernetEncryptionWrapper(
         key_value=store,
         source_material=signing_key,

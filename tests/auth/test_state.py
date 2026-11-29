@@ -106,3 +106,50 @@ async def test_registered_client_survives_a_restart_with_the_file_store(tmp_path
     client_id = await register(app1)
     second, _ = app_for(settings, None)
     assert await second.get_client(client_id) is not None
+
+
+@pytest.mark.parametrize("collection", [None, "clients", "oauth_tokens", "transactions"])
+@pytest.mark.parametrize("namespace", [None, ""])
+async def test_empty_namespace_keeps_legacy_keys_exactly_and_all_methods(collection, namespace):
+    import hashlib
+
+    raw = MemoryStore()
+    env = {"STATE_BACKEND": "firestore"}
+    if namespace is not None:
+        env["STATE_NAMESPACE"] = namespace
+    wrapped = build_client_storage(env, KEY, lambda _: raw)
+    keys = ["https://claude.ai/oauth/mcp-oauth-client-metadata", "token/key"]
+    hashed = [hashlib.sha256(k.encode()).hexdigest() for k in keys]
+    await wrapped.put(keys[0], {"n": 1}, collection=collection, ttl=60)
+    await wrapped.put_many(keys[1:], [{"n": 2}], collection=collection, ttl=60)
+    assert all(v is not None for v in await raw.get_many(hashed, collection=collection))
+    assert await wrapped.get(keys[0], collection=collection) == {"n": 1}
+    assert await wrapped.get_many(keys, collection=collection) == [{"n": 1}, {"n": 2}]
+    assert (await wrapped.ttl(keys[0], collection=collection))[0] == {"n": 1}
+    assert [v for v, _ in await wrapped.ttl_many(keys, collection=collection)] == [{"n": 1}, {"n": 2}]
+    assert await wrapped.delete(keys[0], collection=collection)
+    assert await wrapped.delete_many(keys, collection=collection) == 1
+    assert await raw.get_many(hashed, collection=collection) == [None, None]
+
+
+@pytest.mark.parametrize("collection", [None, "clients", "oauth_tokens", "transactions"])
+async def test_namespaces_isolate_every_method_with_shared_firestore_collections(collection):
+    raw = MemoryStore()
+    calendar, mail, other = [
+        build_client_storage({"STATE_BACKEND": "firestore", "STATE_NAMESPACE": ns}, KEY, lambda _: raw)
+        for ns in ("", "mail", "mail/other")
+    ]
+    keys = ["https://claude.ai/oauth/mcp-oauth-client-metadata", "token/key"]
+    for index, store in enumerate((calendar, mail, other)):
+        await store.put(keys[0], {"n": index}, collection=collection, ttl=60)
+        await store.put_many(keys[1:], [{"n": index}], collection=collection, ttl=60)
+    for index, store in enumerate((calendar, mail, other)):
+        assert await store.get(keys[0], collection=collection) == {"n": index}
+        assert await store.get_many(keys, collection=collection) == [{"n": index}] * 2
+        assert (await store.ttl(keys[0], collection=collection))[0] == {"n": index}
+        assert [v for v, _ in await store.ttl_many(keys, collection=collection)] == [{"n": index}] * 2
+    assert await mail.delete(keys[0], collection=collection)
+    assert await mail.delete_many(keys, collection=collection) == 1
+    assert await mail.get_many(keys, collection=collection) == [None, None]
+    for index, store in ((0, calendar), (2, other)):
+        assert await store.get_many(keys, collection=collection) == [{"n": index}] * 2
