@@ -11,6 +11,7 @@ from email.parser import BytesParser
 from typing import Any
 
 from .errors import CalendarError
+from .mail_audit import audited
 from .mail_compose import address, clean, validate
 from .mail_drafts import MailDrafts
 from .mail_models import MailMessage, address_key, mail_error
@@ -165,6 +166,7 @@ class MailReplies(MailDrafts):
             warnings.append(origin_warning("REPLY_MAY_REVEAL_ADDRESS"))
         return sender, None, warnings
 
+    @audited
     def preview_reply(
         self,
         message_ref: str,
@@ -187,6 +189,7 @@ class MailReplies(MailDrafts):
             reply_all=False,
         )
 
+    @audited
     def preview_reply_all(
         self,
         message_ref: str,
@@ -340,6 +343,7 @@ class MailReplies(MailDrafts):
             extra_warnings=extra_warnings,
         )
 
+    @audited
     def preview_forward(
         self,
         message_ref: str,

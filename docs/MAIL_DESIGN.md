@@ -91,8 +91,7 @@ exactly that difference is now accepted. How a saved draft looks in Mail on othe
 the run: slow). Sending: two messages were accepted and then bounced `550 5.7.1 [CS101]` (also after fixing the
 EHLO name and base64 body); the same text sent from Apple Mail arrived; the third, with a From display name,
 UUID Message-ID and `us-ascii`, **was delivered**. Duplicate attempts were refused each time. The server must set
-`MAIL_FROM_NAME`. The owner confirmed that the delivered message has a copy in Sent, so `MAIL_SENT_COPY=none` (the default)
-is correct; `append` would duplicate it.
+`MAIL_FROM_NAME`. The earlier inference that iCloud saves its own Sent copy was incorrect. Verified 2026-11-29: iCloud does not save SMTP-sent mail to Sent itself; `MAIL_SENT_COPY=append` (the default) saves one copy. `none` remains allowed and saves no copy.
 
 ## 2. Credential and blast radius
 
@@ -258,8 +257,7 @@ earlier mistaken send), and reply addresses are attacker-chosen by nature.
   goes in the SMTP envelope only and is stripped from the sent bytes.
 - **A separate tool, `confirm_send`,** takes the token **and repeats `to`, `cc`, `bcc` and `subject`**, which
   must match the preview. Your client's approval prompt can then show who the mail goes to instead of an
-  opaque token (that claude.ai displays arguments there is **UNVERIFIED** until tried). Keep it on "needs
-  approval"; never "always allow".
+  opaque token (to/cc/bcc/subject verified 2026-11-29). Set both confirm tools to **Always ask** or use **Manual mode**: **Needs approval** did not reliably prompt, and the server cannot check or enforce the setting.
 - Rate limit (proposed): 5 sends an hour, 20 a day, at most 10 recipients per message, separate from the
   calendar and mark-read limits. The counter is **durable** (Firestore): quota is reserved atomically before
   submission and an uncertain send counts. If the store cannot be reached, nothing is sent.
@@ -330,7 +328,7 @@ attributes, message counts, and the time and success of an ASCII and a non-ASCII
 subjects or content. Folder names are yours, so read the output before pasting it.
 
 Items that need a **write** are separate, ask first, and use only a `TEST` folder and your own address:
-whether sent mail appears in Sent by itself; which From addresses SMTP accepts; Hide My Email header shape;
+which From addresses SMTP accepts; Hide My Email header shape;
 the move behaviour. The probe comes at Phase 3 step 1; steps 3 to 5 depend on it.
 
 ## 13. Decisions
@@ -376,7 +374,7 @@ Real-iCloud APPENDUID/COPYUID, draft rendering and safe cleanup remain UNVERIFIE
 ## Phase 3 step 4 implementation differences (2026-11-28)
 At step 4, sending, reply, reply-all and forward were implemented and offline verified (see §2 for later real checks). Send state is the deliberate durable exception to memory-only confirmation state: MAIL_SEND_STORE=firestore uses one transactional document and the same project/database settings as OAuth; file:<absolute path> uses locks, atomic replace and fsync for local persistent disks. Memory cannot be selected by environment. Send ledger contents are hashes, times and outcomes only. Identical content blocks a new send for 24 hours after acceptance or for unknown/crashed claims, even from a new draft. The same draft (Message-ID key) stays blocked for 30 days after acceptance, or 24 hours for unknown/crashed claims. Records remain retained for those draft windows; future timestamps remain blocked and count toward quotas on clock rollback.
 
-MAIL_SENT_COPY=none is the default until the owner-run send test establishes iCloud's automatic Sent behavior. append performs one Seen APPEND after acceptance. The preview states this server's exact configured actions; copy/cleanup failure never resends. Forward drafts carry original In-Reply-To and References for later origin recomputation. Send origin lookup is bounded to newest50 exact-ID candidates per Inbox/Sent/Archive and warns when missing/ambiguous. Extra warning codes and memory/raw caps are listed in MAIL_TOOLS's step4 notes. The owner-only smoke script checks the durable duplicate record when the draft has already moved. Real SMTP, automatic Sent copies, aliases and production Firestore remain UNVERIFIED; this build ran entirely offline.
+MAIL_SENT_COPY=append is the default: iCloud does not save SMTP-sent mail to Sent itself (verified 2026-11-29). append performs one Seen APPEND after acceptance; none is allowed and saves no copy. The preview states this server's exact configured actions; copy/cleanup failure never resends. Forward drafts carry original In-Reply-To and References for later origin recomputation. Send origin lookup is bounded to newest50 exact-ID candidates per Inbox/Sent/Archive and warns when missing/ambiguous. Extra warning codes and memory/raw caps are listed in MAIL_TOOLS's step4 notes. The owner-only smoke script checks the durable duplicate record when the draft has already moved. Delivery and a Sent copy were verified through the deployed service and claude.ai on 2026-11-29; aliases remain UNVERIFIED. The original build ran offline.
 
 
 ## Phase 3 step 5 implementation differences (2026-11-28)

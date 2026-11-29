@@ -58,7 +58,7 @@ github.com/shihatsu1/icloud-mcp-server. Design: `docs/DESIGN.md`; tool spec: `do
 - iCloud appends one CRLF to every APPENDed message: compare with `stored_as_sent` (`backends/mail_mutations.py`), never `==`. Applies to the send path too.
 - `get_thread` uses one subject search per folder (11-44 s before, 3-10 s now); if that finds nothing beyond the message itself, one ID header search runs; otherwise replies with a changed subject may be missed. Still slow: organising and draft updates, about 10-25 s per action.
 - Owner-run checks that change the account: `smoke_drafts.py` and `smoke_organize.py` (`ICLOUD_TEST_WRITES=yes`), `smoke_send.py` (`ICLOUD_TEST_SEND=yes`, sends one real email; set `MAIL_FROM_NAME`). Results and what is unverified: `docs/TESTING.md`.
-- A sent copy appears in Sent by itself: keep `MAIL_SENT_COPY=none`.
+- iCloud does not save SMTP-sent mail to Sent itself (verified 2026-11-29): keep `MAIL_SENT_COPY=append` (default); `none` saves no copy.
 - `gitleaks --no-git` flags the ignored `tests/integration/.send_ledger.json` (hashes only). Keep the file: deleting it removes duplicate-send protection.
 - Git: mail work is on `mail-step1` (not pushed). Calendar behaviour must not change with it.
 
@@ -85,12 +85,12 @@ github.com/shihatsu1/icloud-mcp-server. Design: `docs/DESIGN.md`; tool spec: `do
 - Owner-run `scripts/smoke_drafts.py` requires `ICLOUD_TEST_WRITES=yes`; ask before a real run. Ledger `tests/integration/.mail_ledger.jsonl` is ignored and written before each append. It touches only Message-IDs created by its run and moves them to Trash; no permanent deletion except expunging the copied source. Verified on real iCloud 2026-11-28 (owner-run `scripts/smoke_drafts.py`); update takes about 25 s.
 - `get_thread` may add one flat HEADER search per folder over at most three target IDs if the subject pass finds only a target with reply headers or Answered. Bound: 38 commands/attempt, 76 with one read retry.
 
-## Mail send/reply/forward (Phase 3 step 4, offline verified only)
+## Mail send/reply/forward (Phase 3 step 4; sending live verified 2026-11-29)
 - Only confirm_send submits SMTP. Separate token action from confirm_change; mismatched repeated To/Cc/Bcc/subject/confirm_new_addresses never consumes a token. Replies/forwards only create drafts, never mark answered. Strict sender-controlled address validation precedes sanitization.
 - Re-read raw draft hash/flags before atomically reserving quota and claiming canonical content plus draft Message-ID. Durable ledger stores only hashes/times/outcomes. Identical content blocks a new send for 24h for applied and unknown/unsettled claims alike, even from a new draft. The same draft (Message-ID key) stays blocked for 30 days when applied, 24h when unknown/unsettled; retain records for those draft windows. Unknown/unsettled claims count toward quotas; future timestamps stay blocked and count on clock rollback. Limits 5/hour, 20/day, 10 recipients. Unreadable/corrupt store fails closed. Never reset a live ledger.
 - SMTP: smtp.mail.me.com:587, explicit certifi verified STARTTLS context before full-address login; inject factory in every test. One DATA call, never reconnect/resend. Pre-DATA and explicit 4xx/5xx DATA rejections are not_applied; ambiguous submission is unknown. Never retry unknown. Server reply text never leaves transport.
 - Send rebuilds allowlisted MIME fields, fresh From-domain Message-ID and fixed Date at preview. Bcc envelope-only. Faithful text/plain or mixed with one plain part and opaque risk-checked attachments, body <=20000, decoded attachments <=10MB, raw <=15MB; pending memory <=30MB. Ignored headers disclosed, Reply-To/Sender/Resent-* refused.
-- MAIL_SENT_COPY defaults none; append adds one Seen Sent copy after acceptance. Verify stored bytes with stored_as_sent. Draft safe_move cleanup failure stays applied with detail, never resubmits. iCloud SMTP/Sent behavior, aliases and production Firestore remain UNVERIFIED.
+- MAIL_SENT_COPY defaults append; none is allowed and saves no copy. append adds one Seen Sent copy after acceptance. Verify stored bytes with stored_as_sent. Draft safe_move cleanup failure stays applied with detail, never resubmits. Delivery and a Sent copy verified through the deployed service and claude.ai on 2026-11-29; aliases remain UNVERIFIED.
 - Owner-run scripts/smoke_send.py does nothing without ICLOUD_TEST_SEND=yes. Ask before real use. One primary-only email per run, file ledger tests/integration/.send_ledger.json, no automatic rerun. Unknown prints do_not_retry=True; poll reads only, max60s. Organising tools are built offline in step 5 (below).
 
 

@@ -11,6 +11,7 @@ from typing import Any, TypeVar
 from ..backends.mail_base import MailBackend
 from ..config import MailSettings
 from .errors import CalendarError
+from .mail_audit import emit
 from .mail_models import NOTICE, MailMessage, mail_error, message_ref
 from .mail_organize import MailOrganize
 from .mail_parse import headers, parse_parts, part_text
@@ -71,7 +72,7 @@ class MailService(MailOrganize, MailSend, MailReplies):
             raise mail_error(code) from None
         finally:
             if self.settings.mail_log:
-                log.info(
+                emit(
                     "tool=%s role=%s count=%d size_bucket=%s status=%s code=%s duration_ms=%d",
                     tool,
                     role,

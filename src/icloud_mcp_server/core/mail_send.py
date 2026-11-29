@@ -5,12 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
-from datetime import UTC, datetime
 from email import policy
 from email.parser import BytesParser
 from typing import Any, Protocol
 
 from .errors import CalendarError
+from .mail_audit import audited
 from .mail_drafts import DRAFT_NOTICE, MailDrafts
 from .mail_models import mail_error, parse_ref
 from .mail_outgoing import SEND_RAW_CAP, attachment_descriptors, compose_outgoing, parse_send_draft
@@ -34,6 +34,7 @@ class MailSend(MailDrafts):
             raise mail_error("SEND_STORE_UNAVAILABLE")
         return self.smtp, self.send_ledger
 
+    @audited
     def preview_send_draft(
         self, message_ref: str, *, principal: str | None = None
     ) -> dict[str, Any]:
@@ -103,9 +104,9 @@ class MailSend(MailDrafts):
             sent = self._role("sent") if self.settings.mail_sent_copy == "append" else None
             after = [
                 "the draft moves to Trash" if move else "the draft stays in Drafts",
-                "this server saves a copy to Sent"
+                "a copy is saved to Sent"
                 if sent
-                else "this server does not save a copy to Sent",
+                else "no copy is saved to Sent: iCloud does not save one itself",
             ]
             if not move:
                 warnings.append(
@@ -154,7 +155,7 @@ class MailSend(MailDrafts):
                 "preview": preview,
                 "confirm_token": token,
                 "operation_id": change.operation_id,
-                "expires_at": datetime.fromtimestamp(expires, UTC).isoformat(),
+                **self._preview_expiry(expires),
                 "notice": DRAFT_NOTICE
                 + " Only confirm_send sends; accepted does not mean delivered. Never retry an uncertain send.",
             }
@@ -195,6 +196,7 @@ class MailSend(MailDrafts):
         )
         return result
 
+    @audited
     def confirm_send(
         self,
         confirm_token: str,

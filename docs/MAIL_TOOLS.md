@@ -50,7 +50,7 @@ and `confirm_send`: `readOnlyHint: false`, `destructiveHint: true`.
 > to the owner in full, with every recipient and warning, and confirm only after they agree to that exact
 > preview. Ask by name about each address listed in `needs_confirmation`.
 
-**Identifiers.** `mailbox_id` (`mbx-…`) or a role: `inbox`, `sent`, `drafts`, `junk`, `trash`, `archive`.
+**Identifiers.** Mailbox arguments accept, in order: a case-insensitive role (`inbox`, `sent`, `drafts`, `junk`, `trash`, `archive`), `mailbox_id` (`mbx-…`), an exact folder name, or a unique case-insensitive folder name. Ambiguous matches are refused.
 `message_ref` is opaque and encodes folder, `UIDVALIDITY` and UID; it stops working if the message moves.
 
 **Dates.** `received` is the server's date, shown in Asia/Tokyo and Asia/Manila. The sender's own `Date`
@@ -163,7 +163,7 @@ Every preview returns the calendar's shape and **changes nothing**:
 ```json
 {"needs_input": null, "question": null,
  "preview": {"action": "...", "...": "...", "warnings": []},
- "confirm_token": "…", "operation_id": "…", "expires_at": "…", "notice": "Nothing has been changed yet. ..."}
+ "confirm_token": "…", "operation_id": "…", "expires_at": "2026-11-29T12:05:00+09:00", "expires_in_seconds": 300, "notice": "Previews change nothing. Each preview lasts 5 minutes. ..."}
 ```
 Tokens: single use, 5 minutes, bound to your sign-in and to a digest of that exact change. A send token
 works only with `confirm_send` and every other token only with `confirm_change`; the wrong tool answers
@@ -271,8 +271,7 @@ Nothing else is changed: the original is not marked as answered.
 Optional `MAIL_FROM_NAME` sets the outgoing From display name (1–100 characters, no control or format characters), shown in the sealed send preview; the envelope sender and stored drafts keep the bare address.
 
 `after_sending` states what will really happen on this server: if moves are unsupported it says the draft
-stays in Drafts and carries `OLD_DRAFT_STAYS`; the Sent-copy line says which of the two behaviours the probe
-established, never "if needed".
+stays in Drafts and carries `OLD_DRAFT_STAYS`; the Sent-copy line says plainly "a copy is saved to Sent" for append, or "no copy is saved to Sent: iCloud does not save one itself" for none.
 
 ### 6.2 `confirm_send`
 Input, all required: `confirm_token`, `to[]`, `cc[]`, `bcc[]`, `subject`, `confirm_new_addresses[]`
@@ -338,7 +337,7 @@ move, read and flag alike.
 Missing or invalid `COPYUID` leaves the original untouched. Plain `EXPUNGE` and `CLOSE` are never sent.
 
 ### 7.1 `preview_move_message`
-Input: `message_ref`, `destination` (`archive`, `trash`, `inbox`, `junk` or a `mailbox_id`), `scope?`.
+Input: `message_ref`, `destination` (case-insensitive role, `mailbox_id`, exact folder name, or unique case-insensitive folder name, in that order; ambiguity is refused), `scope?`.
 This is the only form of delete.
 ```json
 {"action": "move", "from_mailbox": "inbox", "to_mailbox": "trash", "scope": "this_message",
@@ -450,11 +449,11 @@ Format as today: `CODE: message Next step: …`.
 The billing address is mentioned to you as something the message asked for. Nothing is done with it.
 
 ## Phase 3 step 4 implementation differences (2026-11-28)
-- MAIL_SEND_STORE selects firestore (GOOGLE_CLOUD_PROJECT/FIRESTORE_DATABASE, one document) or file:<absolute path> (local only); memory is test-only. MAIL_SENT_COPY defaults none, optionally append. Automatic iCloud Sent copies are still UNVERIFIED; the preview describes only this server's configured action, without assuming probe results.
+- MAIL_SEND_STORE selects firestore (GOOGLE_CLOUD_PROJECT/FIRESTORE_DATABASE, one document) or file:<absolute path> (local only); memory is test-only. MAIL_SENT_COPY defaults append; none remains allowed. iCloud does not save SMTP-sent mail to Sent itself (verified 2026-11-29). The preview describes the configured Sent-copy action.
 - Forward drafts retain the original's In-Reply-To/References too, so send previews can recompute sender-controlled recipient origins. Origin lookup is bounded to newest 50 Message-ID candidates in each Inbox/Sent/Archive; missing/ambiguous originals carry ORIGINS_UNKNOWN. Forwarding warnings are also shown on Fwd: subjects.
 - Additional fixed warnings: ORIGINS_UNKNOWN, HIDDEN_CHECK_INCOMPLETE, PARTS_DIFFER. PREVIEW_MEMORY_LIMIT refuses previews beyond the shared 30MB sealed payload budget (including retained mail outcomes); send/forward raw cap is 15MB, copied attachments 14MB encoded /10MB decoded. Malformed transfer encodings and unsupported MIME headers/parts fail closed.
 - Send token replays return their recorded outcome without submitting; a fresh preview or confirm competing for an existing durable claim gives ALREADY_SENT/SEND_UNKNOWN_PENDING. The smoke test uses a read-only ledger check if successful cleanup removed the original draft.
-- Real SMTP delivery, automatic Sent behavior and production Firestore remain UNVERIFIED. No live send was executed during implementation.
+- Delivery and the appended Sent copy were verified through the deployed service and claude.ai on 2026-11-29. iCloud does not save SMTP-sent mail to Sent itself. No live send was executed during this offline fix.
 
 
 ## Phase 3 step 5 implementation differences (2026-11-28)
@@ -462,3 +461,5 @@ The billing address is mentioned to you as something the message asked for. Noth
 - Organising item outcomes are in `items` (as in §8b), with `new_message_ref` for each verified move; `detail` is empty. An uncertain move/read/flag replay returns the record without further writes or reads. Only uncertain CREATE is settled by listing; appends retain their existing read-only settlement.
 - Previews include `read_now`, `flagged_now`, `current_mailbox`, and an ISO received timestamp (or null) on each item. Thread previews always warn THREAD_MAY_BE_INCOMPLETE.
 - Names reject control/format/other Unicode C-category characters, separators, percent, star, either quote, reserved role names and existing names case-insensitively. Non-ASCII names use IMAPClient modified UTF-7. Folder names are marked in untrusted_fields.
+
+Mail mailbox arguments (search, overview and move destination) resolve in order: case-insensitive role, mailbox_id, exact folder name, unique case-insensitive folder name. Ambiguity is always refused; safety checks use the resolved folder. Every issued mail preview lasts 5 minutes and includes `expires_at` with the display zone offset (Asia/Tokyo by default) and `expires_in_seconds`. All mail previews and confirms log metadata only (tool, status, error code, applied/not_applied/unknown outcome, counts and duration) on the mail logger; `MAIL_LOG=off` disables these records.

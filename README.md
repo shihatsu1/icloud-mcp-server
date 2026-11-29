@@ -54,13 +54,13 @@ Tool details: [docs/MAIL_TOOLS.md](docs/MAIL_TOOLS.md). Design and risks:
 
 **Settings**: `ICLOUD_MAIL_ADDRESS`, `ICLOUD_MAIL_APP_PASSWORD` (or the macOS Keychain service
 `icloud-mcp-server-mail`), `ICLOUD_IMAP_USER`, `MAIL_FROM_NAME`, `MAIL_FROM_ADDRESSES`, `MAIL_SEND_STORE`
-(`firestore` or `file:/absolute/path`), `MAIL_SENT_COPY` (`none`, the default, or `append`), `MAIL_LOG=off`.
+(`firestore` or `file:/absolute/path`), `MAIL_SENT_COPY` (`append`, the default, or `none`), `MAIL_LOG=off`.
 
 **Things learned from real iCloud**
 - "Applied" for a send means iCloud accepted the message, not that it was delivered. It can bounce afterwards
   (`550 5.7.1 [CS101]`). Set `MAIL_FROM_NAME`: delivery worked once the message carried a display name, a
   standard Message-ID and `us-ascii` text (which of the three mattered is not known).
-- iCloud files sent mail in Sent itself, so keep `MAIL_SENT_COPY=none`.
+- iCloud does not save SMTP-sent mail to Sent itself (verified 2026-11-29); keep `MAIL_SENT_COPY=append` to save one copy.
 - iCloud has `UIDPLUS` but no `MOVE`; a move is copy, verify, then remove only that original.
 - Organising and draft updates can take 10 to 25 seconds.
 

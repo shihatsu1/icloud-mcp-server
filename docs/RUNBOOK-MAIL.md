@@ -43,7 +43,7 @@ The script prompts for the mail address, optional IMAP login (blank uses the
 address local part), sender display name and optional comma-separated From
 addresses (blank uses the mail address). Names may contain spaces, dots and
 commas. Values containing `|` are refused because it is the gcloud delimiter.
-It sets `MAIL_SENT_COPY=none` because iCloud supplies its own sent copy, and
+It sets `MAIL_SENT_COPY=append` because iCloud does not save SMTP-sent mail to Sent itself (verified 2026-11-29), and
 `MAIL_SEND_STORE=firestore` for the later sending stage. Both write switches
 start at `false`; these values are accepted by startup.
 
@@ -84,7 +84,7 @@ Run each inspection and promotion separately, checking output before continuing.
 These are exact commands for the default project and region:
 
 ```bash
-gcloud run services update icloud-mcp-mail --project icloud-mcp-512404 --region us-central1 --update-env-vars '^|^SERVICE=mail|ENABLE_MAIL=true|ALLOW_MAIL_WRITES=false|ALLOW_MAIL_SEND=false|STATE_BACKEND=firestore|STATE_NAMESPACE=mail|MAIL_SEND_STORE=firestore|MAIL_SENT_COPY=none'
+gcloud run services update icloud-mcp-mail --project icloud-mcp-512404 --region us-central1 --update-env-vars '^|^SERVICE=mail|ENABLE_MAIL=true|ALLOW_MAIL_WRITES=false|ALLOW_MAIL_SEND=false|STATE_BACKEND=firestore|STATE_NAMESPACE=mail|MAIL_SEND_STORE=firestore|MAIL_SENT_COPY=append'
 MAIL_REVISION=$(gcloud run services describe icloud-mcp-mail --project icloud-mcp-512404 --region us-central1 --format='value(status.latestCreatedRevisionName)')
 gcloud run revisions describe "$MAIL_REVISION" --project icloud-mcp-512404 --region us-central1 --format=json | python3 -c '
 import json, sys
@@ -156,21 +156,21 @@ same image and expected switches before continuing.
 
 Reconnect the mail connector if necessary. Verify previews make no changes,
 then approve one disposable draft and an organising action on test content.
-Keep `confirm_change` on **needs approval**. Verify replay does not repeat a
+Keep `confirm_change` on **Always ask** (or use **Manual mode**). Verify replay does not repeat a
 write, and inspect the saved draft and destination. No send is enabled yet.
 
 Before stage 3, confirm in claude.ai that the approval prompt for `confirm_send`
-shows **to/cc/bcc/subject** and that `confirm_send` stays on **needs approval**.
+shows **to/cc/bcc/subject** and that `confirm_send` stays on **Always ask** (or use **Manual mode**).
 If the disabled tool cannot be inspected in the UI, inspect it in an isolated
 test environment first; do not enable production sending to discover the UI.
-This approval UI behaviour is UNVERIFIED until observed by the owner.
+Verified through the deployed service and claude.ai on 2026-11-29: delivery, a Sent copy, and an approval box showing to/cc/bcc/subject. However, **Needs approval** did NOT reliably show a prompt: a send ran without one. The owner must set both `confirm_send` and `confirm_change` to **Always ask**, or use **Manual mode**. The server cannot enforce or check that setting.
 
 ## Stage 3: sending
 
 Only after the approval prompt check above and successful stage 2:
 
 ```bash
-gcloud run services update icloud-mcp-mail --project icloud-mcp-512404 --region us-central1 --update-env-vars '^|^ALLOW_MAIL_WRITES=true|ALLOW_MAIL_SEND=true|MAIL_SEND_STORE=firestore|MAIL_SENT_COPY=none'
+gcloud run services update icloud-mcp-mail --project icloud-mcp-512404 --region us-central1 --update-env-vars '^|^ALLOW_MAIL_WRITES=true|ALLOW_MAIL_SEND=true|MAIL_SEND_STORE=firestore|MAIL_SENT_COPY=append'
 MAIL_REVISION=$(gcloud run services describe icloud-mcp-mail --project icloud-mcp-512404 --region us-central1 --format='value(status.latestCreatedRevisionName)')
 gcloud run revisions describe "$MAIL_REVISION" --project icloud-mcp-512404 --region us-central1 --format=json | python3 -c '
 import json, sys
@@ -196,7 +196,7 @@ Complete [Verify what is serving](#verify-what-is-serving) above and require the
 same image and expected switches before continuing.
 
 Keep the prompted `MAIL_FROM_NAME` and allowlisted `MAIL_FROM_ADDRESSES` in place.
-Keep `confirm_send` on **needs approval**. First approve a single message to
+Keep `confirm_send` on **Always ask** (or use **Manual mode**). First approve a single message to
 your own primary address; check actual receipt, bounces, Sent and draft cleanup.
 `applied` means SMTP acceptance, not delivery. If the result is `unknown`, inspect
 mail read-only and never retry the submission. Never clear/reset the live send

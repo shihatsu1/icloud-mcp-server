@@ -88,7 +88,17 @@ def assign_roles(boxes: list[Mailbox]) -> None:
 
 
 def resolve(boxes: list[Mailbox], name: str) -> Mailbox:
-    matches = [b for b in boxes if (b.role == name if name in ROLE_NAMES else b.mailbox_id == name)]
+    if not isinstance(name, str):
+        raise mail_error("MAILBOX_NOT_FOUND")
+    folded = name.casefold()
+    if folded in ROLE_NAMES:
+        matches = [b for b in boxes if b.role and b.role.casefold() == folded]
+    else:
+        matches = [b for b in boxes if b.mailbox_id == name]
+        if not matches:
+            matches = [b for b in boxes if b.name == name]
+        if not matches:
+            matches = [b for b in boxes if b.name.casefold() == folded]
     if len(matches) != 1:
         raise mail_error("MAILBOX_NOT_FOUND")
     return matches[0]
