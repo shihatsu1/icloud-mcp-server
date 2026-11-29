@@ -44,7 +44,8 @@ github.com/shihatsu1/icloud-mcp-server. Design: `docs/DESIGN.md`; tool spec: `do
 - Real-iCloud tests only ever touch the calendar named exactly `TEST`: `scripts/create_test_calendar.py` (a write to the real account; ask first), then `ICLOUD_APPLE_ID=<id> ICLOUD_TEST_WRITES=yes uv run pytest -m integration tests/integration -q`.
 - Deferred on purpose: attendees/invites, `respond_to_event`. Mail is a separate service (below). Full matrix: `docs/FEATURES.md`.
 
-## Mail (started 2026-11-28; steps 1-5 built and verified on real iCloud, not deployed)
+## Mail (started 2026-11-28; live as `icloud-mcp-mail` since 2026-11-29: writes on, send off)
+- Deploy and stages: `docs/RUNBOOK-MAIL.md`. After enabling a stage, start a NEW claude.ai chat (an old one keeps the old tool list).
 - Spec: `docs/MAIL_DESIGN.md`, `docs/MAIL_TOOLS.md`. Run with `--service mail` and `ENABLE_MAIL=true`; own password (Keychain `icloud-mcp-server-mail`), never the calendar one. Code: `backends/{imap_backend,fake_mail,smtp_backend}.py`, `core/mail_*.py`, `core/send_ledger.py`, `mail_server.py`.
 - Phases stop for the owner's approval. Rules: read with `EXAMINE`/`BODY.PEEK` only; all message text under `untrusted`; no plain `EXPUNGE`/`CLOSE`; delete means move to Trash; no recipient is blocked but never-mailed ones are warned and confirmed by address.
 - `scripts/probe_mail.py` and `scripts/smoke_mail.py` are read-only and owner-run (`! ICLOUD_MAIL_ADDRESS=<address> .venv/bin/python scripts/smoke_mail.py`, counts only). Run the smoke check after any read-path change: offline fakes missed real failures.

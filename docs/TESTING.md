@@ -43,7 +43,11 @@ Run locally on macOS with Python 3.11, 3.12 (the project venv) and 3.13: full of
 ## Real-account tests (opt-in)
 `ICLOUD_APPLE_ID=<id> ICLOUD_TEST_WRITES=yes uv run pytest -m integration tests/integration -q`. Refuses unless exactly one calendar is named `TEST`; allows writes by that calendar's ID only; writes each planned event ID to `tests/integration/.ledger.jsonl` (gitignored) *before* confirming; cleanup failures fail the run and list the leftovers; a later run cleans leftovers first. The ledger logic itself is tested offline (`tests/unit/test_integration_ledger.py`).
 
-## iCloud Mail (2026-11-28, branch `mail-step1`, not deployed)
+## iCloud Mail (2026-11-28 and 29)
+
+**Deployed service, 2026-11-29** (through claude.ai): folders and newest messages listed with an unread message
+left unread; a draft previewed, confirmed and seen in Mail; a move to `TEST` previewed, confirmed and verified.
+Not yet: sending, reply, forward, read/flag and new folder through the deployed service.
 **Offline** (`uv run pytest`): fake mailbox, recording IMAP/SMTP transports and, in
 `tests/unit/test_mail_phase4.py`, the MCP tools as a client sees them: instructions inside subject, body, hidden
 HTML, comments and attachments stay under `untrusted` and cause no change or send; approvals cannot be used for

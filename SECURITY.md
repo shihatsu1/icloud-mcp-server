@@ -25,7 +25,7 @@ An iCloud app-specific password is **not limited to Calendar**. Per Apple, it le
 
 It does not reveal your Apple ID password. Whether it reaches other iCloud data (Drive, Photos) is **UNVERIFIED**; Apple's page does not list scope.
 
-**Mail server (separate service, in progress):** it uses its **own** app-specific password so you can revoke mail alone. That is not containment: either password opens Mail, Contacts and Calendar. Whoever holds one can read all mail (including password-reset links and codes), send as you, and move or delete mail; this server's own limits do not bind a thief.
+**Mail server (separate service):** it uses its **own** app-specific password so you can revoke mail alone. That is not containment: either password opens Mail, Contacts and Calendar. Whoever holds one can read all mail (including password-reset links and codes), send as you, and move or delete mail; this server's own limits do not bind a thief.
 
 | Mail item | Where |
 |---|---|

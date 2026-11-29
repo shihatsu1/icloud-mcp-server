@@ -1,8 +1,7 @@
 # iCloud Mail tools (Phase 2)
 
-Status: Phase 3 step 4 implements six read tools, opt-in drafts/replies/forwards and separately opt-in sending. Step 5 organising tools are offline verified; real iCloud organising is UNVERIFIED. Not deployed; real draft writes UNVERIFIED. Written 2026-11-28. Design and reasons:
-[MAIL_DESIGN.md](MAIL_DESIGN.md). iCloud behaviour marked **UNVERIFIED** there stays unverified here.
-All addresses and mail below are invented.
+Status (2026-11-29): all tools are built. The live service has the read, draft and organising tools switched on
+and sending switched off. What has been checked for real: [TESTING.md](TESTING.md).
 
 ## 1. At a glance
 

@@ -18,12 +18,12 @@ Reviewed 2026-11-03 on the `hardening-2026-11` branch. "Tested" means automated 
 | Calendar create/rename/delete, moving an event between calendars | Not supported | |
 | "This and following" recurrence edits, editing RDATE/EXRULE | Not supported | |
 | Attachments, conferencing links, categories beyond what is preserved | Not supported | Unknown properties are preserved on edit, not editable |
-| Mail: list folders, newest-first listing, read a message, text of small safe attachments | Built, not deployed | Separate `--service mail`; read-only (`docs/MAIL_TOOLS.md`). Read code checked on real iCloud 2026-11-28; attachment text and the MCP server itself not yet checked there |
-| Mail: search filters, threads, inbox overview | Built, not deployed | Step 2; bounded metadata reads and UTF-8 search. Checked on real iCloud 2026-11-28 (overview grouping had no unread mail to test) |
-| Mail: create/update plain-text drafts | Built, not deployed | Opt-in preview/confirm; old versions safely moved to Trash; offline fault tests. Verified on real iCloud 2026-11-28 (owner-run `scripts/smoke_drafts.py`); how the draft looks in other apps is unchecked |
+| Mail: list folders, listing, read a message, text of small safe attachments | Live | Separate `--service mail` (`docs/MAIL_TOOLS.md`). Checked on real iCloud and through claude.ai; attachment text not yet checked there |
+| Mail: search filters, threads, inbox overview | Live | Checked on real iCloud (2026-11-28/29), including Japanese subjects; body-text search once missed 2 of 5 sample words (cause unknown) |
+| Mail: create/update plain-text drafts, reply, forward | Live (writes on) | Preview then confirm. Create checked through claude.ai; update checked on real iCloud (about 25 s); reply and forward offline only |
 | Mail: reply, reply-all, forward drafts | Built, offline verified | ALLOW_MAIL_WRITES; explicit sender/Reply-To selection, no answered flag, visible quotes and opt-in opaque attachments |
-| Mail: send draft | Built, offline verified, not deployed | ALLOW_MAIL_SEND requires writes and durable ledger; separate preview/confirm, verified STARTTLS, single submission and durable duplicate/quota protection; real SMTP UNVERIFIED |
-| Mail: general move, flags, folders | Built, offline verified, not deployed | Step 5: sealed same-folder thread list (max 50), all-item preflight, stop on first failure; safe UID moves, Seen/Flagged, top-level CREATE. Owner-only `scripts/smoke_organize.py` unrun; real organising UNVERIFIED |
+| Mail: send draft | Built, switched off in the live service | One delivered test send on real iCloud; not yet tried through the deployed service |
+| Mail: move/archive/Trash, read, flag, new folder | Live (writes on) | Verified on real iCloud; a move checked through claude.ai. Nothing is removed from Trash |
 | Mail: permanent delete, bulk actions, rules, auto-forward, auto-reply, uploads, HTML sending, PDF text | Not supported | PDF text is deferred; the rest are excluded on purpose |
 | ChatGPT (custom connector) | Out of scope (removed 2026-11-03) | The owner uses ChatGPT's native iCloud plugins separately. Default ChatGPT OAuth callbacks were removed; `EXTRA_REDIRECT_URIS` still exists for explicit additions |
 | Local EventKit mode | Not built | `helper/` is a placeholder; `spike/` only tests macOS permission |
