@@ -104,5 +104,7 @@ Pending confirm tokens and the outcome journal are in memory and vanish with the
 
 **Settings to review before a release**: `WRITABLE_CALENDAR_IDS` is preferred over names. To migrate, read the `calendar_id`s from `list_calendars` in Claude, then (user runs it): `gcloud run services update icloud-mcp-server --project icloud-mcp-512404 --region us-central1 --update-env-vars "^|^WRITABLE_CALENDAR_IDS=cal-...,cal-..."`. The names setting stays as the fallback until you remove it; IDs win when both are set. Nothing migrates automatically.
 
+**After any env update:** Release pins traffic to a named revision, so an env update can leave the old settings serving. Inspect the new latest revision's image and effective switches first (a failed release candidate may be the latest template); stop if either is unexpected. Then explicitly run `gcloud run services update-traffic icloud-mcp-server --project icloud-mcp-512404 --region us-central1 --to-revisions NAME=100` using that verified revision name, and verify `status.traffic` plus the serving revision's image and switches with services/revisions describe.
+
 ## 12. Tearing it down and revoking
 Delete the service, the three secrets, the Firestore database and the service account in the console (or with `gcloud`), remove the GitHub OAuth App, and **revoke the app-specific password** at account.apple.com. See [SECURITY.md](../SECURITY.md#revoking-access).

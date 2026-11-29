@@ -163,6 +163,8 @@ Recorded 2026-10-21 (later):
 - **Tokens are bound** to the previewing principal (hash of the GitHub subject and OAuth client) and are sealed copies; they cannot be spent by another sign-in. A restart loses the journal, so after a restart an unknown outcome must be checked in the calendar by hand (the planned event ID is in the preview).
 - **Conditional writes:** python-caldav sends `If-Match` only when a strong ETag is cached and deletes unconditionally unless `if_match` is given, so the backend demands a strong ETag equal to the previewed version and fails closed (`VERSION_UNAVAILABLE`). `If-None-Match: *` on create was *not* adopted because iCloud's behavior is UNVERIFIED and the UID is unique and fixed anyway.
 
+*Mail exception (2026-11-28): the mail service keeps a durable send record (limits and duplicate protection) because a restart must not reset them. Calendar state is unchanged. See MAIL_DESIGN.md §8.*
+
 ## 9. Verification log (2026-10-21)
 What happened to the items earlier marked UNVERIFIED. "Still" means I could not settle it from here.
 

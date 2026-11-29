@@ -110,3 +110,11 @@ def settings():
 def service(events, settings):
     backend = FakeBackend(calendars=[WORK, HOME], events=events)
     return CalendarService(backend, settings)
+
+
+@pytest.fixture(autouse=True)
+def forbid_real_smtp_factory(monkeypatch):
+    """All tests must inject SMTP; a forgotten injection must fail before connecting."""
+    def forbidden(*args, **kwargs):
+        pytest.fail("The default SMTP factory must never be called by tests")
+    monkeypatch.setattr("icloud_mcp_server.backends.smtp_backend.default_smtp_factory", forbidden)

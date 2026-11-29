@@ -25,6 +25,12 @@ FAKE_GCLOUD = textwrap.dedent(
     exit 0
     """
 )
+FAKE_GIT = """#!/usr/bin/env bash
+case "$1" in
+  status) printf '%s' "${FAKE_GIT_STATUS:-}";;
+  rev-parse) echo abcdef123456;;
+esac
+"""
 FAKE_CURL = textwrap.dedent(
     """\
     #!/usr/bin/env bash
@@ -54,7 +60,7 @@ def env(tmp_path):
     fake.mkdir()
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, body in (("gcloud", FAKE_GCLOUD), ("curl", FAKE_CURL)):
+    for name, body in (("gcloud", FAKE_GCLOUD), ("curl", FAKE_CURL), ("git", FAKE_GIT)):
         (bin_dir / name).write_text(body)
         (bin_dir / name).chmod(0o755)
     before = {"status": {"traffic": [{"revisionName": "rev-old", "percent": 100}], "latestCreatedRevisionName": "rev-old"}}
@@ -122,8 +128,69 @@ def test_a_dirty_tree_is_refused_without_the_override(env, tmp_path):
     _fake, _state, base = env
     repo = tmp_path / "dirty"
     repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-    (repo / "x").write_text("x")
+    base["FAKE_GIT_STATUS"] = "?? x"
     base = {k: v for k, v in base.items() if k != "ALLOW_DIRTY"}
     result = subprocess.run(["bash", str(SCRIPT)], env=base, text=True, capture_output=True, cwd=repo, timeout=60, check=False)
     assert result.returncode != 0 and "uncommitted" in result.stderr
+
+
+MAIL_PROTECTED = ["ENABLE_MAIL", "SERVICE", "ALLOW_MAIL_WRITES", "ALLOW_MAIL_SEND", "MAIL_SEND_STORE", "MAIL_FROM_ADDRESSES", "MAIL_FROM_NAME", "ICLOUD_MAIL_ADDRESS", "STATE_NAMESPACE", "STATE_BACKEND"]
+
+
+@pytest.mark.parametrize("setting", MAIL_PROTECTED)
+def test_each_mail_setting_drift_aborts_before_traffic(env, setting):
+    fake, _state, base = env
+    old = revision()
+    old["spec"]["containers"][0]["env"] += [
+        {"name": k, "value": "mail" if k == "SERVICE" else "original"} for k in MAIL_PROTECTED
+    ]
+    new = json.loads(json.dumps(old))
+    next(e for e in new["spec"]["containers"][0]["env"] if e["name"] == setting)["value"] = "changed"
+    (fake / "rev-old.json").write_text(json.dumps(old))
+    (fake / "rev-new.json").write_text(json.dumps(new))
+    result = run(base, SERVICE="icloud-mcp-mail")
+    assert result.returncode != 0 and "settings differ" in result.stderr
+    assert "update-traffic" not in calls(fake)
+
+
+@pytest.mark.parametrize("service", ["icloud-mcp-server", "icloud-mcp-mail"])
+@pytest.mark.parametrize("setting", ["FIRESTORE_DATABASE", "GOOGLE_CLOUD_PROJECT"])
+@pytest.mark.parametrize("values", [("original", "changed"), (None, "changed"), ("original", None)])
+def test_storage_location_drift_aborts_before_traffic(env, service, setting, values):
+    fake, _state, base = env
+    for name, value in zip(("rev-old", "rev-new"), values, strict=True):
+        doc = revision()
+        if value is not None:
+            doc["spec"]["containers"][0]["env"].append({"name": setting, "value": value})
+        (fake / f"{name}.json").write_text(json.dumps(doc))
+    result = run(base, SERVICE=service)
+    assert result.returncode != 0 and "settings differ" in result.stderr
+    assert "update-traffic" not in calls(fake)
+
+
+@pytest.mark.parametrize("service", ["icloud-mcp-server", "icloud-mcp-mail"])
+def test_unchanged_explicit_storage_location_allows_release(env, service):
+    fake, _state, base = env
+    for name in ("rev-old", "rev-new"):
+        doc = revision()
+        doc["spec"]["containers"][0]["env"] += [
+            {"name": "FIRESTORE_DATABASE", "value": "(default)"},
+            {"name": "GOOGLE_CLOUD_PROJECT", "value": "icloud-mcp-512404"},
+        ]
+        (fake / f"{name}.json").write_text(json.dumps(doc))
+    result = run(base, SERVICE=service)
+    assert result.returncode == 0, result.stderr
+    assert "--to-revisions rev-new=100" in calls(fake)
+
+
+def test_mail_release_keeps_calendar_record_and_names_the_mail_connector(env):
+    fake, state, base = env
+    state.mkdir()
+    calendar_record = state / "last-release.txt"
+    calendar_record.write_text("calendar rollback must survive")
+    result = run(base, SERVICE="icloud-mcp-mail")
+    assert result.returncode == 0, result.stderr
+    assert calendar_record.read_text() == "calendar rollback must survive"
+    assert "revision=rev-old" in (state / "last-release-icloud-mcp-mail.txt").read_text()
+    assert "Connectors > iCloud Mail >" in result.stdout
+    assert "update-traffic icloud-mcp-mail" in calls(fake)

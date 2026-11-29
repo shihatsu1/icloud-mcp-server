@@ -17,7 +17,17 @@ PROJECT_ID="${PROJECT_ID:-icloud-mcp-512404}"
 REGION="${REGION:-us-central1}"
 SERVICE="${SERVICE:-icloud-mcp-server}"
 STATE_DIR="${RELEASE_STATE_DIR:-$(cd "$(dirname "$0")" && pwd)}"
-PROTECTED_ENV="ALLOW_WRITES WRITABLE_CALENDARS WRITABLE_CALENDAR_IDS EXTRA_REDIRECT_URIS"
+PROTECTED_ENV="ALLOW_WRITES WRITABLE_CALENDARS WRITABLE_CALENDAR_IDS EXTRA_REDIRECT_URIS ENABLE_MAIL SERVICE ALLOW_MAIL_WRITES ALLOW_MAIL_SEND MAIL_SEND_STORE MAIL_FROM_ADDRESSES MAIL_FROM_NAME ICLOUD_MAIL_ADDRESS STATE_NAMESPACE STATE_BACKEND FIRESTORE_DATABASE GOOGLE_CLOUD_PROJECT"
+
+RECORD_FILE="last-release.txt"
+CONNECTOR="iCloud Calendar"
+if [ "$SERVICE" != "icloud-mcp-server" ]; then
+  [[ "$SERVICE" =~ ^[a-z][a-z0-9-]*$ ]] || { echo "Invalid Cloud Run service name" >&2; exit 1; }
+  RECORD_FILE="last-release-${SERVICE}.txt"
+fi
+if [ "$SERVICE" = "icloud-mcp-mail" ]; then
+  CONNECTOR="iCloud Mail"
+fi
 
 say() { printf '\n== %s\n' "$*"; }
 die() { printf 'ABORTED: %s\n' "$*" >&2; exit 1; }
@@ -61,7 +71,7 @@ mkdir -p "$STATE_DIR"
   echo "image=$OLD_IMAGE"
   echo "recorded_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "new_source_commit=$SHA"
-} > "$STATE_DIR/last-release.txt"
+} > "$STATE_DIR/$RECORD_FILE"
 echo "serving: $OLD_REV"
 
 say "2/5 Deploying a candidate revision with NO traffic (live settings are kept)"
@@ -94,7 +104,7 @@ g run services update-traffic "$SERVICE" --to-revisions "$NEW_REV=100"
 cat <<DONE
 
 Released $NEW_REV (source commit $SHA). Previous: $OLD_REV ($OLD_IMAGE).
-Next: claude.ai > Customize > Connectors > iCloud Calendar > Refresh tools list (a redeploy can change the tool list).
+Next: claude.ai > Customize > Connectors > $CONNECTOR > Refresh tools list (a redeploy can change the tool list).
 
 ROLLBACK (instant, needs no rebuild; the old revision and image are kept):
   gcloud run services update-traffic $SERVICE --project $PROJECT_ID --region $REGION --to-revisions $OLD_REV=100
