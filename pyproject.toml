@@ -12,7 +12,7 @@ dependencies = [
     "recurring-ical-events>=3",
     "pydantic>=2",
     "tzdata",
-    "py-key-value-aio[firestore,wrappers-encryption]>=0.4.6,<0.5",
+    "py-key-value-aio[firestore,wrappers-encryption]>=0.5.0,<0.6",
     "imapclient>=3",
     "beautifulsoup4>=4.12",
     "certifi>=2026.10.19",
